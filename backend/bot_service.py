@@ -3,6 +3,7 @@ import sys
 import asyncio
 from dotenv import load_dotenv
 from telethon import TelegramClient, events, Button
+from telethon.sessions import MemorySession
 from supabase import create_client
 
 load_dotenv(os.path.join(os.path.dirname(__file__), '.env'))
@@ -27,8 +28,8 @@ _bot_client: TelegramClient = None
 def get_bot_client() -> TelegramClient:
     global _bot_client
     if _bot_client is None:
-        bot_session = os.path.join(os.path.dirname(__file__), "scraper", "bot_agent")
-        _bot_client = TelegramClient(bot_session, API_ID, API_HASH)
+        # Use MemorySession so bot_service never hits SQLite database-is-locked across reloads/containers
+        _bot_client = TelegramClient(MemorySession(), API_ID, API_HASH)
     return _bot_client
 
 async def send_bot_alert_message(opportunity_dict: dict):
@@ -278,6 +279,7 @@ async def start_bot_service():
         await client.run_until_disconnected()
     except Exception as e:
         print(f"[Telegram Bot Service Error] {e}")
+        await asyncio.sleep(5)
 
 if __name__ == "__main__":
     asyncio.run(start_bot_service())

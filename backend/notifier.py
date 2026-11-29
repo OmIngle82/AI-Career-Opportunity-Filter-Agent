@@ -1,6 +1,7 @@
 import os
 import asyncio
 from typing import Optional
+import httpx
 from telethon import TelegramClient, Button
 from telethon.sessions import MemorySession
 from twilio.rest import Client
@@ -17,7 +18,7 @@ def _resolve_chat_id(explicit_chat_id: Optional[str] = None):
         return raw_chat_id
 
 
-def _format_telegram_opportunity(opportunity_dict: dict) -> tuple[str, list | None]:
+def _build_telegram_payload(opportunity_dict: dict) -> tuple[str, list, dict | None]:
     title = opportunity_dict.get('title', 'Unknown Role')
     company = opportunity_dict.get('company', 'Unknown Company')
     category = opportunity_dict.get('category', 'Job')
@@ -52,36 +53,89 @@ def _format_telegram_opportunity(opportunity_dict: dict) -> tuple[str, list | No
         f"{match_rationale}\n"
     )
 
-    buttons = []
+    telethon_buttons = []
+    http_keyboard = []
+
     if apply_url and (apply_url.startswith("http://") or apply_url.startswith("https://")):
-        buttons.append([Button.url("👉 Apply Now", apply_url)])
+        telethon_buttons.append([Button.url("👉 Apply Now", apply_url)])
+        http_keyboard.append([{"text": "👉 Apply Now", "url": apply_url}])
 
     if opp_id:
-        buttons.append([
+        telethon_buttons.append([
             Button.inline("⭐ Save", data=f"save:{opp_id}"),
             Button.inline("🗑️ Dismiss", data=f"dismiss:{opp_id}")
         ])
+        http_keyboard.append([
+            {"text": "⭐ Save", "callback_data": f"save:{opp_id}"},
+            {"text": "🗑️ Dismiss", "callback_data": f"dismiss:{opp_id}"}
+        ])
 
-    return text, (buttons if buttons else None)
+    reply_markup = {"inline_keyboard": http_keyboard} if http_keyboard else None
+    return text, telethon_buttons, reply_markup
+
+
+async def _send_via_bot_api_http(bot_token: str, chat_id, text: str, reply_markup: dict | None):
+    """
+    Fast HTTP Bot API path (works on Render/cloud with zero API_ID/API_HASH or SQLite locks).
+    Fails fast (3s) in regions where api.telegram.org is ISP-blocked so MTProto takes over.
+    """
+    api_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    plain_text = text.replace("**", "")
+    payload = {
+        "chat_id": chat_id,
+        "text": plain_text,
+        "disable_web_page_preview": True,
+    }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+
+    try:
+        async with httpx.AsyncClient(timeout=3.5) as client:
+            resp = await client.post(api_url, json=payload)
+            if resp.status_code == 200:
+                data = resp.json()
+                if data.get("ok"):
+                    return data["result"]["message_id"]
+    except Exception:
+        pass
+    return None
 
 
 async def async_send_telegram_bot_alert(opportunity_dict: dict, chat_id: Optional[str] = None):
-    """Sends an interactive Telegram alert via MTProto MemorySession (non-locking)."""
+    """
+    Sends an interactive Telegram alert:
+    1. Tries fast HTTPS Bot API (Render / cloud).
+    2. Falls back to Telethon MTProto MemorySession (bypasses Indian ISP blocks locally).
+    """
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
-    api_id = os.getenv("TELEGRAM_API_ID")
-    api_hash = os.getenv("TELEGRAM_API_HASH")
-
-    if not bot_token or not api_id or not api_hash:
-        print("[Telegram Bot] Credentials missing in .env. Skipping alert.")
+    if not bot_token:
+        print("[Telegram Bot] TELEGRAM_BOT_TOKEN missing in environment. Skipping alert.")
         return None
 
     target_chat = _resolve_chat_id(chat_id or opportunity_dict.get('telegram_chat_id'))
-    client = TelegramClient(MemorySession(), api_id, api_hash)
+    text, telethon_buttons, reply_markup = _build_telegram_payload(opportunity_dict)
 
+    # 1. Fast HTTP Bot API path
+    http_msg_id = await _send_via_bot_api_http(bot_token, target_chat, text, reply_markup)
+    if http_msg_id:
+        print(f"[Telegram Bot] Alert sent via Bot API! Message ID: {http_msg_id} (Opp ID: {opportunity_dict.get('id')})")
+        return http_msg_id
+
+    # 2. MTProto fallback (bypasses ISP blocks on api.telegram.org)
+    api_id = os.getenv("TELEGRAM_API_ID")
+    api_hash = os.getenv("TELEGRAM_API_HASH")
+    if not api_id or not api_hash:
+        print("[Telegram Bot] HTTP Bot API unreachable and TELEGRAM_API_ID/HASH missing for MTProto fallback.")
+        return None
+
+    client = TelegramClient(MemorySession(), api_id, api_hash)
     try:
         await client.start(bot_token=bot_token)
-        text, buttons = _format_telegram_opportunity(opportunity_dict)
-        msg = await client.send_message(target_chat, text, buttons=buttons, parse_mode="md")
+        try:
+            msg = await client.send_message(target_chat, text, buttons=telethon_buttons or None, parse_mode="md")
+        except Exception:
+            # Retry without Markdown parsing in case job title/pros contain unmatched * or _
+            msg = await client.send_message(target_chat, text.replace("**", ""), buttons=telethon_buttons or None)
         print(f"[Telegram Bot] Alert sent via MTProto! Message ID: {msg.id} (Opp ID: {opportunity_dict.get('id')})")
         return msg.id
     except Exception as e:
@@ -92,19 +146,29 @@ async def async_send_telegram_bot_alert(opportunity_dict: dict, chat_id: Optiona
 
 
 async def async_send_telegram_text(message_text: str, chat_id: Optional[str] = None):
-    """Sends a formatted Markdown notification (used for deadline reminders & digests)."""
+    """Sends a formatted notification (used for deadline reminders & digests)."""
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
-    api_id = os.getenv("TELEGRAM_API_ID")
-    api_hash = os.getenv("TELEGRAM_API_HASH")
-
-    if not bot_token or not api_id or not api_hash:
+    if not bot_token:
         return None
 
     target_chat = _resolve_chat_id(chat_id)
+
+    http_msg_id = await _send_via_bot_api_http(bot_token, target_chat, message_text, None)
+    if http_msg_id:
+        return http_msg_id
+
+    api_id = os.getenv("TELEGRAM_API_ID")
+    api_hash = os.getenv("TELEGRAM_API_HASH")
+    if not api_id or not api_hash:
+        return None
+
     client = TelegramClient(MemorySession(), api_id, api_hash)
     try:
         await client.start(bot_token=bot_token)
-        msg = await client.send_message(target_chat, message_text, parse_mode="md")
+        try:
+            msg = await client.send_message(target_chat, message_text, parse_mode="md")
+        except Exception:
+            msg = await client.send_message(target_chat, message_text.replace("**", ""))
         return msg.id
     except Exception as e:
         print(f"[Telegram Bot Error] Failed to send text alert: {e}")

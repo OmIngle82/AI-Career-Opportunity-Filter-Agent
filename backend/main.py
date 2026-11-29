@@ -67,10 +67,10 @@ def run_ats_poller_for_user_sync(user_id: str):
     asyncio.run(poll_ats_sources_for_user(supabase, user_id, profile, schedule))
 
 def run_telegram_outbox_retry_sweep():
-    """Retries recent (24h) un-notified opportunities capped at 10 items per sweep."""
+    """Retries recent (72h) un-notified opportunities capped at 10 items per sweep."""
     try:
         supabase = get_db()
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=72)).isoformat()
         pending = (
             supabase.table('opportunities')
             .select('*')
