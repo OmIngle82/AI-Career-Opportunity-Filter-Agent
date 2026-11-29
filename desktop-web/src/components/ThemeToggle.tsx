@@ -6,27 +6,62 @@ import { Moon, Sun } from "lucide-react";
 
 const emptySubscribe = () => () => {};
 
+type ViewTransitionDoc = Document & {
+  startViewTransition?: (callback: () => void) => { finished: Promise<void> };
+};
+
 export function ThemeToggle() {
-  const { theme, setTheme, resolvedTheme } = useTheme();
+  const { setTheme, resolvedTheme } = useTheme();
   const mounted = useSyncExternalStore(emptySubscribe, () => true, () => false);
 
   if (!mounted) {
-    return <div className="w-9 h-9" />; // Placeholder to avoid layout shift
+    return <div className="w-14 h-8 rounded-full bg-slate-200/60 dark:bg-slate-800/60" />;
   }
 
-  const currentTheme = theme === "system" ? resolvedTheme : theme;
+  const isDark = resolvedTheme === "dark";
+
+  const handleToggle = () => {
+    const nextTheme = isDark ? "light" : "dark";
+    const doc = document as ViewTransitionDoc;
+    if (typeof doc.startViewTransition === "function") {
+      doc.startViewTransition(() => {
+        setTheme(nextTheme);
+      });
+    } else {
+      setTheme(nextTheme);
+    }
+  };
 
   return (
     <button
-      onClick={() => setTheme(currentTheme === "dark" ? "light" : "dark")}
-      className="p-2 rounded-xl bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 shadow-sm hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-      aria-label="Toggle theme"
+      type="button"
+      role="switch"
+      aria-checked={isDark}
+      aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
+      title={isDark ? "Switch to light mode" : "Switch to dark mode"}
+      onClick={handleToggle}
+      className={`relative inline-flex items-center w-14 h-8 p-1 rounded-full border shadow-xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+        isDark
+          ? "bg-slate-800 border-slate-700"
+          : "bg-slate-200/80 border-slate-300/80"
+      }`}
     >
-      {currentTheme === "dark" ? (
-        <Sun className="w-5 h-5" />
-      ) : (
-        <Moon className="w-5 h-5" />
-      )}
+      {/* Background track icons */}
+      <span className="flex items-center justify-between w-full px-1 pointer-events-none">
+        <Sun className={`w-3.5 h-3.5 ${isDark ? "text-slate-500" : "text-amber-500 opacity-0"}`} />
+        <Moon className={`w-3.5 h-3.5 ${isDark ? "text-indigo-400 opacity-0" : "text-slate-500"}`} />
+      </span>
+
+      {/* Sliding thumb */}
+      <span
+        className={`absolute left-1 top-1 w-6 h-6 rounded-full flex items-center justify-center shadow-sm transition-transform duration-200 ease-out ${
+          isDark
+            ? "translate-x-6 bg-slate-950 text-indigo-400"
+            : "translate-x-0 bg-white text-amber-500"
+        }`}
+      >
+        {isDark ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+      </span>
     </button>
   );
 }
