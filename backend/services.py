@@ -1,5 +1,6 @@
 import os
 import re
+import hashlib
 from datetime import datetime, timezone
 from typing import Optional
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -119,6 +120,106 @@ def parse_iso_date_safe(val: Optional[str]) -> Optional[str]:
             continue
     return None
 
+
+def is_expired_deadline(deadline_iso: Optional[str], now_utc: Optional[datetime] = None) -> bool:
+    """Returns True if application_deadline is strictly in the past (< today UTC)."""
+    if not deadline_iso:
+        return False
+    try:
+        dt = datetime.fromisoformat(str(deadline_iso).replace('Z', '+00:00'))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        ref = now_utc or datetime.now(timezone.utc)
+        return dt < ref
+    except Exception:
+        return False
+
+
+_NOISE_WORDS_REGEX = re.compile(
+    r'\b(india|pvt\.?|ltd\.?|limited|inc\.?|llc|corp\.?|technologies|solutions|services|'
+    r'202[4-9]|batch|off-?campus|drive|recruitment|hiring)\b',
+    re.IGNORECASE,
+)
+
+
+def normalize_company_title(text: str) -> str:
+    """Normalizes company or title strings for cross-source fuzzy deduplication."""
+    if not text:
+        return ""
+    cleaned = _NOISE_WORDS_REGEX.sub(' ', text.lower())
+    cleaned = re.sub(r'[^a-z0-9]+', ' ', cleaned)
+    return " ".join(cleaned.split())
+
+
+def is_fuzzy_duplicate(db, user_id: str, title: str, company: str, apply_url: Optional[str] = None) -> bool:
+    """Checks exact apply_url, exact (title, company), and normalized fuzzy (title, company)."""
+    if apply_url:
+        existing_url = db.table('opportunities').select('id').eq('user_id', user_id).eq('apply_url', apply_url).execute()
+        if existing_url.data:
+            return True
+
+    existing_tc = db.table('opportunities').select('id').eq('user_id', user_id).eq('title', title).eq('company', company).execute()
+    if existing_tc.data:
+        return True
+
+    norm_t = normalize_company_title(title)
+    norm_c = normalize_company_title(company)
+    if not norm_t or not norm_c:
+        return False
+
+    recent = (
+        db.table('opportunities')
+        .select('title, company')
+        .eq('user_id', user_id)
+        .order('created_at', desc=True)
+        .limit(200)
+        .execute()
+    )
+    for row in (recent.data or []):
+        if normalize_company_title(row.get('title') or '') == norm_t and normalize_company_title(row.get('company') or '') == norm_c:
+            return True
+    return False
+
+
+_RESUME_SUMMARY_CACHE: dict[str, str] = {}
+
+
+def extract_compact_resume_summary(profile: dict) -> str:
+    """
+    Returns a token-safe (~150-word / <= 900 char) core skills & projects summary
+    derived and cached from raw_resume_text so scoring reflects real resume fit.
+    """
+    raw_resume = (profile.get('raw_resume_text') or profile.get('resume_text') or '').strip()
+    if not raw_resume:
+        return "No resume uploaded."
+
+    uid = str(profile.get('user_id') or 'anon')
+    digest = hashlib.sha256(raw_resume.encode('utf-8', errors='ignore')).hexdigest()[:16]
+    cache_key = f"{uid}:{digest}"
+    if cache_key in _RESUME_SUMMARY_CACHE:
+        return _RESUME_SUMMARY_CACHE[cache_key]
+
+    # Prioritize lines containing skills, projects, languages, or frameworks; keep <= 150 words
+    priority_lines = []
+    other_lines = []
+    skill_hint = re.compile(r'(skill|project|python|java|react|next|sql|ml|ai|intern|docker|aws|git|fastapi|node|c\+\+|typescript)', re.IGNORECASE)
+    for line in raw_resume.splitlines():
+        s = " ".join(line.split())
+        if len(s) < 4:
+            continue
+        if skill_hint.search(s):
+            priority_lines.append(s)
+        else:
+            other_lines.append(s)
+
+    combined = " | ".join(priority_lines + other_lines)
+    words = combined.split()[:145]
+    summary = " ".join(words)[:900]
+    if len(_RESUME_SUMMARY_CACHE) > 100:
+        _RESUME_SUMMARY_CACHE.clear()
+    _RESUME_SUMMARY_CACHE[cache_key] = summary
+    return summary
+
 def apply_student_eligibility_and_scam_guards(
     eval_job: OpportunityEvaluation,
     profile: dict,
@@ -170,11 +271,13 @@ def apply_student_eligibility_and_scam_guards(
 def extract_and_evaluate_opportunities(raw_text: str, link_dict: str, profile: dict, schedule: list, source_url: str, source_name: str) -> list[OpportunityEvaluation]:
     ai_directive = profile.get("ai_filter_directive")
     form_prefs = profile.get("form_preferences") or {}
+    resume_summary = extract_compact_resume_summary(profile)
     student_context = (
         f"Graduation Batch: {profile.get('graduation_batch') or form_prefs.get('graduation_batch') or 'Unspecified'} | "
         f"Degree/Branch: {profile.get('degree_branch') or form_prefs.get('degree_branch') or 'Unspecified'} | "
         f"Experience Level: {profile.get('experience_level') or form_prefs.get('experience_level') or 'Student / Fresher (0-1 yr)'} | "
-        f"Target Exam Tracks: {profile.get('target_exam_tracks') or form_prefs.get('target_exam_tracks') or []}"
+        f"Target Exam Tracks: {profile.get('target_exam_tracks') or form_prefs.get('target_exam_tracks') or []}\n"
+        f"Core Resume Skills & Projects: {resume_summary}"
     )
     schedule_str = "\\n".join([f"- {s.get('event_name')}: {s.get('start_date')} to {s.get('end_date')}" for s in schedule])
     if not schedule_str:
@@ -261,7 +364,8 @@ def extract_and_evaluate_opportunities(raw_text: str, link_dict: str, profile: d
     try:
         # 1. Try Gemini
         result = primary_structured.invoke(prompt_value.to_messages())
-        return [apply_student_eligibility_and_scam_guards(j, profile, raw_text) for j in result.jobs]
+        guarded = [apply_student_eligibility_and_scam_guards(j, profile, raw_text) for j in result.jobs]
+        return [j for j in guarded if not is_expired_deadline(j.application_deadline)]
     except Exception as primary_e:
         if not fallbacks_structured:
             raise primary_e
@@ -282,7 +386,8 @@ def extract_and_evaluate_opportunities(raw_text: str, link_dict: str, profile: d
         try:
             # 3. Try Groq
             groq_result = fallbacks_structured[0].invoke(groq_prompt_value.to_messages())
-            return [apply_student_eligibility_and_scam_guards(j, profile, raw_text) for j in groq_result.jobs]
+            guarded = [apply_student_eligibility_and_scam_guards(j, profile, raw_text) for j in groq_result.jobs]
+            return [j for j in guarded if not is_expired_deadline(j.application_deadline)]
         except groq.BadRequestError as bad_req_e:
             print("[Warning] Groq refused tool call (likely 0 jobs found)")
             return []

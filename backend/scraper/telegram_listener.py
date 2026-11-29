@@ -1,7 +1,10 @@
 import os
 import sys
 import json
+import time
+import hashlib
 import asyncio
+from collections import OrderedDict
 from dotenv import load_dotenv
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
@@ -10,7 +13,7 @@ from supabase import create_client
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from services import extract_and_evaluate_opportunities
+from services import extract_and_evaluate_opportunities, is_fuzzy_duplicate, is_expired_deadline
 from notifier import notify_new_opportunity_sync
 from link_resolver import resolve_opportunity_url
 
@@ -42,8 +45,66 @@ CAREER_KEYWORDS = [
 ]
 CAREER_REGEX = re.compile('|'.join(CAREER_KEYWORDS), re.IGNORECASE)
 
+PROMO_SPAM_KEYWORDS = [
+    r'\benroll\s+now\b', r'\buse\s+code\b', r'\bcoupon\b',
+    r'\bfree\s+masterclass\b', r'\bwebinar\b', r'\bdiscount\b',
+    r'\bflat\s+\d+%\s+off\b', r'\bbuy\s+course\b',
+]
+PROMO_SPAM_REGEX = re.compile('|'.join(PROMO_SPAM_KEYWORDS), re.IGNORECASE)
+
+_FORWARD_TTL_SECONDS = 24 * 3600
+_FORWARD_MAX_ENTRIES = 500
+_SEEN_FORWARD_CACHE: OrderedDict[str, float] = OrderedDict()
+
+
+def is_promo_spam(text: str) -> bool:
+    if not text:
+        return False
+    return bool(PROMO_SPAM_REGEX.search(text))
+
+
+def is_duplicate_forward(message_text: str, link_dict: dict | None = None, now_ts: float | None = None) -> bool:
+    """
+    24h TTL / max-500 LRU cache storing SHA-256 hashes of normalized message text & URLs
+    so identical forwards across multiple Telegram channels skip redundant LLM calls.
+    """
+    now = now_ts if now_ts is not None else time.time()
+    # Evict expired entries from oldest end
+    while _SEEN_FORWARD_CACHE:
+        oldest_k, oldest_ts = next(iter(_SEEN_FORWARD_CACHE.items()))
+        if now - oldest_ts > _FORWARD_TTL_SECONDS:
+            _SEEN_FORWARD_CACHE.popitem(last=False)
+        else:
+            break
+
+    norm_text = " ".join(re.sub(r'[^a-z0-9\s]', ' ', (message_text or '').lower()).split())[:400]
+    urls = sorted(set(str(v).strip().lower() for v in (link_dict or {}).values() if v))
+    keys = []
+    if len(norm_text) >= 25:
+        keys.append("txt:" + hashlib.sha256(norm_text.encode('utf-8')).hexdigest())
+    for u in urls[:3]:
+        if u.startswith(('http://', 'https://')) and 't.me/' not in u:
+            keys.append("url:" + hashlib.sha256(u.encode('utf-8')).hexdigest())
+
+    if not keys:
+        return False
+
+    for k in keys:
+        if k in _SEEN_FORWARD_CACHE:
+            _SEEN_FORWARD_CACHE.move_to_end(k)
+            return True
+
+    for k in keys:
+        _SEEN_FORWARD_CACHE[k] = now
+        while len(_SEEN_FORWARD_CACHE) > _FORWARD_MAX_ENTRIES:
+            _SEEN_FORWARD_CACHE.popitem(last=False)
+    return False
+
+
 def is_career_relevant(text: str) -> bool:
     if not text or len(text.strip()) < 20:
+        return False
+    if is_promo_spam(text):
         return False
     return bool(CAREER_REGEX.search(text))
 
@@ -69,9 +130,12 @@ def get_db():
     return create_client(supabase_url, supabase_key)
 
 def process_telegram_message(message_text, link_dict, source_name, source_identifier):
-    # Pre-LLM Heuristic: filter non-career messages, spam, and channel promotions
+    # Pre-LLM Heuristic: filter non-career messages, promo/course spam, and cross-channel duplicate forwards
     if not is_career_relevant(message_text):
-        print(f"[Heuristic Filter] Message from {source_name} has no career signals. Skipping LLM.")
+        print(f"[Heuristic Filter] Message from {source_name} dropped (non-career or promo spam). Skipping LLM.")
+        return
+    if is_duplicate_forward(message_text, link_dict):
+        print(f"[Forward Dedup] Identical post from {source_name} already evaluated in last 24h. Skipping LLM.")
         return
 
     print(f"Processing new Telegram message from {source_name} ({source_identifier})...")
@@ -153,19 +217,11 @@ def process_telegram_message(message_text, link_dict, source_name, source_identi
                     'telegram_notified': False,
                 }
                 
-                is_duplicate = False
-                
-                # Step 1: Check by apply_url (if it exists)
-                if eval_job.apply_url:
-                    existing_url = db.table('opportunities').select('id').eq('user_id', user_id).eq('apply_url', eval_job.apply_url).execute()
-                    if existing_url.data:
-                        is_duplicate = True
-                
-                # Step 2: Check by Title + Company (Fallback)
-                if not is_duplicate:
-                    existing_tc = db.table('opportunities').select('id').eq('user_id', user_id).eq('title', eval_job.title).eq('company', eval_job.company).execute()
-                    if existing_tc.data:
-                        is_duplicate = True
+                if is_expired_deadline(eval_job.application_deadline):
+                    print(f"[Expired Guard] Skipping expired opportunity '{eval_job.title}' (deadline: {eval_job.application_deadline}).")
+                    continue
+
+                is_duplicate = is_fuzzy_duplicate(db, user_id, eval_job.title, eval_job.company, eval_job.apply_url)
                 
                 # Step 3: Insert or Skip
                 if not is_duplicate:

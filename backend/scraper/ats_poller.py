@@ -2,6 +2,7 @@ import os
 import re
 import sys
 import json
+import random
 import asyncio
 from typing import Optional
 from urllib.parse import urlparse
@@ -11,13 +12,20 @@ from supabase import create_client
 from dotenv import load_dotenv
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from services import extract_and_evaluate_opportunities
+from services import extract_and_evaluate_opportunities, is_fuzzy_duplicate, is_expired_deadline
 from notifier import async_notify_new_opportunity
 
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '.env'))
 
-SENIOR_TITLE_REGEX = re.compile(
-    r'\b(senior|sr\.?|staff|principal|director|lead|manager|vp|vice\s+president|iii|iv)\b',
+NON_TECH_OR_SENIOR_REGEX = re.compile(
+    r'\b(senior|sr\.?|staff|principal|director|lead|manager|vp|vice\s+president|iii|iv|'
+    r'sales|legal|hr|human\s+resources|recruiter|recruiting|marketing|account\s+executive|finance)\b',
+    re.IGNORECASE,
+)
+
+REGION_LOCKED_REGEX = re.compile(
+    r'\b(us\s+only|united\s+states|u\.s\.a?\.|eu\s+only|uk\s+only|canada\s+only|'
+    r'san\s+francisco|new\s+york|london,?\s*uk|emea\s+only)\b',
     re.IGNORECASE,
 )
 
@@ -28,8 +36,26 @@ def get_db():
     return create_client(os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_KEY"))
 
 
+def is_non_tech_or_senior(title: str) -> bool:
+    return bool(title and NON_TECH_OR_SENIOR_REGEX.search(title))
+
+
 def is_senior_title(title: str) -> bool:
-    return bool(title and SENIOR_TITLE_REGEX.search(title))
+    return is_non_tech_or_senior(title)
+
+
+def is_region_locked_mismatch(location: str, profile: Optional[dict] = None) -> bool:
+    """When user targets India/Remote, skip obvious US/EU/UK/Canada-only postings before LLM eval."""
+    if not location:
+        return False
+    loc_lower = location.lower()
+    if any(ok in loc_lower for ok in ('india', 'pune', 'mumbai', 'bangalore', 'bengaluru', 'hyderabad', 'delhi', 'noida', 'gurgaon', 'chennai', 'global', 'anywhere')):
+        return False
+    pref_locs = str(((profile or {}).get('form_preferences') or {}).get('locations') or (profile or {}).get('target_locations') or 'India, Remote').lower()
+    targets_india_or_remote = any(k in pref_locs for k in ('india', 'pune', 'mumbai', 'bangalore', 'delhi', 'hyderabad', 'remote'))
+    if not targets_india_or_remote:
+        return False
+    return bool(REGION_LOCKED_REGEX.search(location))
 
 
 def _strip_html(raw_html: str) -> str:
@@ -130,10 +156,12 @@ async def fetch_workday_jobs(
     max_details: int = 10,
     fetch_details: bool = True,
     client: Optional[httpx.AsyncClient] = None,
+    profile: Optional[dict] = None,
 ) -> list[dict]:
     """
     Polls Workday CXS JSON API with strict limit <= 20, anti-N+1 dedup,
-    senior-title pre-filter, max 10 detail fetches, and 10s timeout.
+    senior/non-tech & location pre-filters, session warmup, jittered 429 backoff (max 2 retries),
+    max 10 detail fetches, and 10s timeout.
     """
     host = parsed["host"]
     tenant = parsed["tenant"]
@@ -157,6 +185,12 @@ async def fetch_workday_jobs(
             "Origin": f"https://{host}",
             "Referer": f"https://{host}/{site}",
         }
+        # Lightweight session cookie warmup
+        try:
+            await client.get(f"https://{host}/{site}", headers={"User-Agent": headers["User-Agent"]})
+        except Exception:
+            pass
+
         for query in search_queries[:3]:
             payload = {
                 "limit": 20,  # Mandatory Workday cap: never > 20
@@ -164,20 +198,39 @@ async def fetch_workday_jobs(
                 "searchText": query,
                 "appliedFacets": {},
             }
-            try:
-                resp = await client.post(list_url, json=payload, headers=headers)
-                if resp.status_code in (401, 403, 404, 422, 429):
-                    print(f"[ATS Workday] Tenant {tenant}/{site} returned HTTP {resp.status_code} on list. Skipping.")
+            data = None
+            rate_limited = False
+            for attempt in range(3):  # initial try + max 2 retries on 429
+                try:
+                    resp = await client.post(list_url, json=payload, headers=headers)
+                    if resp.status_code == 429:
+                        if attempt < 2:
+                            delay = (1.5 * (attempt + 1)) + random.uniform(0.2, 0.9)
+                            await asyncio.sleep(delay)
+                            continue
+                        print(f"[ATS Workday] Tenant {tenant}/{site} rate-limited (HTTP 429). Skipping.")
+                        rate_limited = True
+                        break
+                    if resp.status_code in (401, 403, 404, 422):
+                        print(f"[ATS Workday] Tenant {tenant}/{site} returned HTTP {resp.status_code} on list. Skipping.")
+                        rate_limited = True
+                        break
+                    resp.raise_for_status()
+                    data = resp.json()
                     break
-                resp.raise_for_status()
-                data = resp.json()
-            except (httpx.TimeoutException, httpx.HTTPError, ValueError) as e:
-                print(f"[ATS Workday] List fetch failed for {tenant}/{site} ({query}): {e}")
+                except (httpx.TimeoutException, httpx.HTTPError, ValueError) as e:
+                    print(f"[ATS Workday] List fetch failed for {tenant}/{site} ({query}): {e}")
+                    break
+
+            if rate_limited:
+                break
+            if not data:
                 continue
 
             for posting in data.get("jobPostings") or []:
                 title = (posting.get("title") or "").strip()
                 ext_path = (posting.get("externalPath") or "").strip()
+                loc = posting.get("locationsText") or ""
                 if not title or not ext_path:
                     continue
                 if not ext_path.startswith("/"):
@@ -186,14 +239,14 @@ async def fetch_workday_jobs(
 
                 if canonical_url in known_urls or canonical_url in batch_urls:
                     continue
-                if is_senior_title(title):
+                if is_non_tech_or_senior(title) or is_region_locked_mismatch(loc, profile):
                     continue
 
                 batch_urls.add(canonical_url)
                 candidates.append({
                     "title": title,
                     "company": parsed["company"],
-                    "location": posting.get("locationsText") or "",
+                    "location": loc,
                     "url": canonical_url,
                     "external_path": ext_path,
                     "posted_on": posting.get("postedOn") or "",
@@ -231,6 +284,7 @@ async def fetch_greenhouse_jobs(
     seen_urls: Optional[set[str]] = None,
     max_jobs: int = 15,
     client: Optional[httpx.AsyncClient] = None,
+    profile: Optional[dict] = None,
 ) -> list[dict]:
     slug = parsed["slug"]
     url = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
@@ -257,9 +311,11 @@ async def fetch_greenhouse_jobs(
     for item in jobs:
         title = (item.get("title") or "").strip()
         job_url = (item.get("absolute_url") or "").strip()
-        if not title or not job_url or job_url in known_urls or is_senior_title(title):
-            continue
         loc = (item.get("location") or {}).get("name") or ""
+        if not title or not job_url or job_url in known_urls:
+            continue
+        if is_non_tech_or_senior(title) or is_region_locked_mismatch(loc, profile):
+            continue
         out.append({
             "title": title,
             "company": parsed["company"],
@@ -277,6 +333,7 @@ async def fetch_lever_jobs(
     seen_urls: Optional[set[str]] = None,
     max_jobs: int = 15,
     client: Optional[httpx.AsyncClient] = None,
+    profile: Optional[dict] = None,
 ) -> list[dict]:
     slug = parsed["slug"]
     url = f"https://api.lever.co/v0/postings/{slug}?mode=json"
@@ -305,9 +362,11 @@ async def fetch_lever_jobs(
     for item in jobs:
         title = (item.get("text") or "").strip()
         job_url = (item.get("hostedUrl") or "").strip()
-        if not title or not job_url or job_url in known_urls or is_senior_title(title):
-            continue
         loc = (item.get("categories") or {}).get("location") or ""
+        if not title or not job_url or job_url in known_urls:
+            continue
+        if is_non_tech_or_senior(title) or is_region_locked_mismatch(loc, profile):
+            continue
         desc = item.get("descriptionPlain") or _strip_html(item.get("description") or "")
         out.append({
             "title": title,
@@ -326,6 +385,7 @@ async def fetch_ashby_jobs(
     seen_urls: Optional[set[str]] = None,
     max_jobs: int = 15,
     client: Optional[httpx.AsyncClient] = None,
+    profile: Optional[dict] = None,
 ) -> list[dict]:
     slug = parsed["slug"]
     url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true"
@@ -352,9 +412,11 @@ async def fetch_ashby_jobs(
     for item in jobs:
         title = (item.get("title") or "").strip()
         job_url = (item.get("jobUrl") or item.get("applyUrl") or "").strip()
-        if not title or not job_url or job_url in known_urls or is_senior_title(title):
-            continue
         loc = item.get("location") or ""
+        if not title or not job_url or job_url in known_urls:
+            continue
+        if is_non_tech_or_senior(title) or is_region_locked_mismatch(loc, profile):
+            continue
         desc = item.get("descriptionPlain") or _strip_html(item.get("descriptionHtml") or "")
         out.append({
             "title": title,
@@ -420,13 +482,13 @@ async def poll_ats_sources_for_user(db, user_id: str, profile: dict, schedule: l
             print(f"[ATS Poller] Polling {source_name} [{platform}] for user {user_id}...")
 
             if platform == "workday":
-                jobs = await fetch_workday_jobs(parsed, queries=queries, seen_urls=seen_urls, max_details=10, client=client)
+                jobs = await fetch_workday_jobs(parsed, queries=queries, seen_urls=seen_urls, max_details=10, client=client, profile=profile)
             elif platform == "greenhouse":
-                jobs = await fetch_greenhouse_jobs(parsed, seen_urls=seen_urls, max_jobs=10, client=client)
+                jobs = await fetch_greenhouse_jobs(parsed, seen_urls=seen_urls, max_jobs=10, client=client, profile=profile)
             elif platform == "lever":
-                jobs = await fetch_lever_jobs(parsed, seen_urls=seen_urls, max_jobs=10, client=client)
+                jobs = await fetch_lever_jobs(parsed, seen_urls=seen_urls, max_jobs=10, client=client, profile=profile)
             elif platform == "ashby":
-                jobs = await fetch_ashby_jobs(parsed, seen_urls=seen_urls, max_jobs=10, client=client)
+                jobs = await fetch_ashby_jobs(parsed, seen_urls=seen_urls, max_jobs=10, client=client, profile=profile)
             else:
                 jobs = []
 
@@ -494,8 +556,9 @@ async def poll_ats_sources_for_user(db, user_id: str, profile: dict, schedule: l
                         'telegram_notified': False,
                     }
 
-                    dup_tc = db.table('opportunities').select('id').eq('user_id', user_id).eq('title', record['title']).eq('company', record['company']).execute()
-                    if dup_tc.data:
+                    if is_expired_deadline(eval_job.application_deadline):
+                        continue
+                    if is_fuzzy_duplicate(db, user_id, record['title'], record['company'], apply_url):
                         continue
 
                     ins = db.table('opportunities').insert(record).execute()
