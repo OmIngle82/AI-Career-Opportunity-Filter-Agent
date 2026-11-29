@@ -42,9 +42,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const isAuthenticated = !!token;
 
       if (!isAuthenticated && !isAuthRoute) {
+        if (pathname === "/share" && typeof window !== "undefined") {
+          const params = new URLSearchParams(window.location.search);
+          const payload = {
+            title: params.get("title") || "",
+            text: params.get("text") || "",
+            url: params.get("url") || "",
+          };
+          if (payload.title || payload.text || payload.url) {
+            sessionStorage.setItem("pending_share_job", JSON.stringify(payload));
+          }
+        }
         router.push("/login");
       } else if (isAuthenticated && isAuthRoute) {
-        router.push("/");
+        const pendingShare = typeof window !== "undefined" ? sessionStorage.getItem("pending_share_job") : null;
+        router.push(pendingShare ? "/share" : "/");
       }
     }
   }, [isLoading, token, pathname, router]);
@@ -54,7 +66,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem("username", newUsername);
     setToken(newToken);
     setUsername(newUsername);
-    router.push("/");
+    const pendingShare = typeof window !== "undefined" ? sessionStorage.getItem("pending_share_job") : null;
+    router.push(pendingShare ? "/share" : "/");
   };
 
   const logout = () => {

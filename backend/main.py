@@ -4,7 +4,7 @@ load_dotenv()
 from fastapi import FastAPI, HTTPException, BackgroundTasks, UploadFile, File, Request, Body
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import List, Literal
+from typing import List, Literal, Optional
 import os
 from urllib.parse import urlparse
 import re
@@ -19,6 +19,7 @@ from services import (
     generate_cold_outreach,
     generate_prep_analysis,
     is_expired_deadline,
+    capture_manual_opportunity,
 )
 import sys
 import traceback
@@ -654,6 +655,30 @@ def generate_prep_endpoint(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to generate prep analysis: {str(e)}")
 
+class ManualOpportunityInput(BaseModel):
+    url: Optional[str] = None
+    raw_text: Optional[str] = None
+
+@app.post("/opportunities/manual")
+def create_manual_opportunity(input_data: ManualOpportunityInput, current_user_id: str = Depends(get_current_user)):
+    """Captures a user-submitted URL or raw job text, evaluates it against their profile, and saves it."""
+    if not (input_data.url and input_data.url.strip()) and not (input_data.raw_text and input_data.raw_text.strip()):
+        raise HTTPException(status_code=400, detail="Provide a job URL or job description text.")
+    supabase = get_db()
+    try:
+        saved = capture_manual_opportunity(
+            db=supabase,
+            user_id=current_user_id,
+            url=input_data.url,
+            raw_text=input_data.raw_text,
+            source_name="Manual Capture",
+        )
+        return {"message": "Opportunity captured and scored", "opportunity": saved}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to capture opportunity: {str(e)}")
+
 @app.post("/opportunities/cleanup")
 def cleanup_user_inbox(current_user_id: str = Depends(get_current_user)):
     """Archives user's INBOX opportunities that are expired or below min_alert_score."""
@@ -741,6 +766,32 @@ def sync_ats_sources(background_tasks: BackgroundTasks, current_user_id: str = D
     background_tasks.add_task(run_ats_poller_for_user_sync, current_user_id)
     return {"message": "Direct ATS sync started in background"}
 
+CURATED_ATS_COMPANIES = [
+    {"name": "Razorpay", "platform": "Greenhouse", "url": "https://boards.greenhouse.io/razorpay", "category": "Fintech · Bengaluru / Remote"},
+    {"name": "Postman", "platform": "Greenhouse", "url": "https://boards.greenhouse.io/postman", "category": "DevTools · Bengaluru / Remote"},
+    {"name": "BrowserStack", "platform": "Greenhouse", "url": "https://boards.greenhouse.io/browserstack", "category": "DevTools · Mumbai / Remote"},
+    {"name": "PhonePe", "platform": "Greenhouse", "url": "https://boards.greenhouse.io/phonepe", "category": "Fintech · Bengaluru / Pune"},
+    {"name": "Stripe", "platform": "Greenhouse", "url": "https://boards.greenhouse.io/stripe", "category": "Fintech · Bengaluru / Remote"},
+    {"name": "GitLab", "platform": "Greenhouse", "url": "https://boards.greenhouse.io/gitlab", "category": "DevOps · Remote"},
+    {"name": "Vercel", "platform": "Greenhouse", "url": "https://boards.greenhouse.io/vercel", "category": "Cloud · Remote"},
+    {"name": "Coinbase", "platform": "Greenhouse", "url": "https://boards.greenhouse.io/coinbase", "category": "Web3 · Remote India"},
+    {"name": "CRED", "platform": "Lever", "url": "https://jobs.lever.co/cred", "category": "Fintech · Bengaluru"},
+    {"name": "Groww", "platform": "Lever", "url": "https://jobs.lever.co/groww", "category": "Fintech · Bengaluru"},
+    {"name": "Meesho", "platform": "Lever", "url": "https://jobs.lever.co/meesho", "category": "E-Commerce · Bengaluru"},
+    {"name": "Swiggy", "platform": "Lever", "url": "https://jobs.lever.co/swiggy", "category": "Consumer · Bengaluru"},
+    {"name": "Zepto", "platform": "Lever", "url": "https://jobs.lever.co/zepto", "category": "Quick Commerce · Mumbai / Bengaluru"},
+    {"name": "Atlassian", "platform": "Lever", "url": "https://jobs.lever.co/atlassian", "category": "SaaS · Bengaluru / Remote"},
+    {"name": "Linear", "platform": "Ashby", "url": "https://jobs.ashbyhq.com/linear", "category": "DevTools · Remote"},
+    {"name": "NVIDIA", "platform": "Workday", "url": "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite", "category": "AI & Systems · Pune / Bengaluru / Hyderabad"},
+    {"name": "Adobe", "platform": "Workday", "url": "https://adobe.wd5.myworkdayjobs.com/external_experienced", "category": "Software · Bengaluru / Noida"},
+    {"name": "Qualcomm", "platform": "Workday", "url": "https://qualcomm.wd5.myworkdayjobs.com/External", "category": "Systems · Hyderabad / Bengaluru"},
+]
+
+@app.get("/sources/curated-ats")
+def get_curated_ats_directory(current_user_id: str = Depends(get_current_user)):
+    """Returns a curated list of fresher-friendly tech company ATS boards."""
+    return {"companies": CURATED_ATS_COMPANIES}
+
 @app.get("/sources")
 def get_sources(current_user_id: str = Depends(get_current_user)):
     supabase = get_db()
@@ -797,6 +848,7 @@ def get_profile(current_user_id: str = Depends(get_current_user)):
             "telegram_chat_id": profile.get("telegram_chat_id") or "",
             "min_alert_score": profile.get("min_alert_score") if profile.get("min_alert_score") is not None else 60,
             "daily_digest_enabled": profile.get("daily_digest_enabled") if profile.get("daily_digest_enabled") is not None else True,
+            "muted_keywords": profile.get("muted_keywords") if profile.get("muted_keywords") is not None else ["bond", "unpaid", "night shift", "service agreement"],
             "summary": []
         }
     return {
@@ -810,6 +862,7 @@ def get_profile(current_user_id: str = Depends(get_current_user)):
         "telegram_chat_id": "",
         "min_alert_score": 60,
         "daily_digest_enabled": True,
+        "muted_keywords": ["bond", "unpaid", "night shift", "service agreement"],
     }
 
 class SynthesizeInput(BaseModel):
@@ -848,12 +901,15 @@ class SaveProfileInput(BaseModel):
     telegram_chat_id: str = ""
     min_alert_score: int = 60
     daily_digest_enabled: bool = True
+    muted_keywords: List[str] = []
 
 @app.post("/profile/save")
 def save_profile(input_data: SaveProfileInput, current_user_id: str = Depends(get_current_user)):
     supabase = get_db()
     res = supabase.table('user_profiles').select('*').eq('user_id', current_user_id).execute()
     
+    cleaned_muted = [k.strip().lower() for k in (input_data.muted_keywords or []) if k and k.strip()]
+
     payload = {
         'form_preferences': input_data.form_preferences,
         'raw_resume_text': input_data.raw_resume_text,
@@ -865,6 +921,7 @@ def save_profile(input_data: SaveProfileInput, current_user_id: str = Depends(ge
         'telegram_chat_id': input_data.telegram_chat_id,
         'min_alert_score': input_data.min_alert_score,
         'daily_digest_enabled': input_data.daily_digest_enabled,
+        'muted_keywords': cleaned_muted,
         'updated_at': datetime.now(timezone.utc).isoformat()
     }
 

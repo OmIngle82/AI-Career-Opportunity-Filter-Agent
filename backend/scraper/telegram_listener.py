@@ -13,7 +13,7 @@ from supabase import create_client
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from services import extract_and_evaluate_opportunities, is_fuzzy_duplicate, is_expired_deadline
+from services import extract_and_evaluate_opportunities, is_fuzzy_duplicate, is_expired_deadline, matches_muted_keywords
 from notifier import notify_new_opportunity_sync
 from link_resolver import resolve_opportunity_url
 
@@ -164,6 +164,11 @@ def process_telegram_message(message_text, link_dict, source_name, source_identi
             
         profile = profile_res.data[0]
         schedule = schedule_res.data
+
+        muted_kw = matches_muted_keywords(profile, message_text, source_name)
+        if muted_kw:
+            print(f"[Muted] Skipped due to user dealbreaker keyword: '{muted_kw}' (user={user_id})")
+            continue
         
         try:
             evaluated_jobs = extract_and_evaluate_opportunities(

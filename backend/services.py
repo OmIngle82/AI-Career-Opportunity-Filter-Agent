@@ -1,6 +1,9 @@
 import os
 import re
+import json
+import html
 import hashlib
+import httpx
 from datetime import datetime, timezone
 from typing import Optional
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -267,8 +270,27 @@ def apply_student_eligibility_and_scam_guards(
 
     return eval_job
 
+def matches_muted_keywords(profile: dict, *texts: str) -> Optional[str]:
+    """Returns the first muted_keyword matched (case-insensitive substring), or None."""
+    muted = profile.get("muted_keywords") or []
+    if not muted:
+        return None
+    haystack = " ".join(str(t) for t in texts if t).lower()
+    if not haystack:
+        return None
+    for kw in muted:
+        k = str(kw or "").strip().lower()
+        if k and k in haystack:
+            return k
+    return None
+
 # Removed retry decorator to manually manage rate limit rotation
 def extract_and_evaluate_opportunities(raw_text: str, link_dict: str, profile: dict, schedule: list, source_url: str, source_name: str) -> list[OpportunityEvaluation]:
+    matched_kw = matches_muted_keywords(profile, raw_text, source_name, source_url)
+    if matched_kw:
+        print(f"[Muted] Skipped due to user dealbreaker keyword: '{matched_kw}'")
+        return []
+
     ai_directive = profile.get("ai_filter_directive")
     form_prefs = profile.get("form_preferences") or {}
     resume_summary = extract_compact_resume_summary(profile)
@@ -527,3 +549,130 @@ If Category is 'Job'/'Internship'/'Hackathon', focus on resume keywords, DSA/sys
             res = structured_groq.invoke(prompt)
             return res.model_dump()
         raise gemini_err
+
+
+def _fetch_url_text_safe(url: str, timeout_s: float = 5.0) -> str:
+    """Lightly fetches a URL with a strict timeout and strips HTML tags; returns '' on failure."""
+    if not url or not url.startswith(("http://", "https://")):
+        return ""
+    try:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        }
+        resp = httpx.get(url, headers=headers, timeout=timeout_s, follow_redirects=True)
+        if resp.status_code >= 400 or not resp.text:
+            return ""
+        text = resp.text[:150000]
+        text = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", text, flags=re.IGNORECASE | re.DOTALL)
+        text = re.sub(r"<[^>]+>", " ", text)
+        text = html.unescape(text)
+        return " ".join(text.split())[:20000]
+    except Exception as e:
+        print(f"[Manual Capture] URL fetch fallback ({url}): {e}")
+        return ""
+
+
+def capture_manual_opportunity(
+    db,
+    user_id: str,
+    url: Optional[str] = None,
+    raw_text: Optional[str] = None,
+    source_name: str = "Manual Capture",
+) -> dict:
+    """
+    Captures a user-submitted URL and/or raw job text, evaluates it against their profile,
+    bypasses the 60+ auto-drop, and saves it to opportunities.
+    """
+    clean_url = (url or "").strip()
+    clean_text = (raw_text or "").strip()
+
+    if not clean_url and clean_text:
+        m = re.search(r"https?://[^\s<>\"']+", clean_text)
+        if m:
+            clean_url = m.group(0).rstrip(".,);")
+
+    if not clean_url and not clean_text:
+        raise ValueError("Provide a job URL or job description text.")
+
+    fetched_text = _fetch_url_text_safe(clean_url, timeout_s=5.0) if clean_url else ""
+    combined_text = "\n\n".join(part for part in [clean_text, fetched_text] if part).strip()
+    if not combined_text:
+        combined_text = f"Job Link: {clean_url}"
+
+    prof_res = db.table('user_profiles').select('*').eq('user_id', user_id).execute()
+    profile = prof_res.data[0] if prof_res.data else {"user_id": user_id}
+    sched_res = db.table('user_schedules').select('*').eq('user_id', user_id).execute()
+    schedule = sched_res.data or []
+
+    link_dict = json.dumps({"Apply Link": clean_url} if clean_url else {})
+
+    evaluated = extract_and_evaluate_opportunities(
+        raw_text=combined_text,
+        link_dict=link_dict,
+        profile=profile,
+        schedule=schedule,
+        source_url=clean_url or "manual://capture",
+        source_name=source_name,
+    )
+
+    if evaluated:
+        ev = evaluated[0]
+        apply_url = ev.apply_url or clean_url
+        tags = list(ev.tags or [])
+        if "Manual 📌" not in tags:
+            tags.append("Manual 📌")
+        record = {
+            'user_id': user_id,
+            'title': ev.title or "Saved Opportunity",
+            'company': ev.company or "Unknown Company",
+            'description': ev.description or combined_text[:500],
+            'source_url': clean_url or "manual://capture",
+            'apply_url': apply_url,
+            'match_score': ev.match_score,
+            'schedule_conflict': ev.schedule_conflict,
+            'schedule_conflict_reason': ev.schedule_conflict_reason,
+            'legitimacy_score': ev.legitimacy_score,
+            'fraud_risk_score': ev.fraud_risk_score,
+            'credibility_flags': ev.credibility_flags,
+            'pros': ev.pros or [],
+            'cons': ev.cons or [],
+            'raw_text': combined_text[:20000],
+            'source_name': source_name,
+            'source_tier': 'TIER_1_TRUSTED',
+            'category': ev.category or 'Job',
+            'tags': tags,
+            'status': 'INBOX',
+            'eligible_batches': ev.eligible_batches,
+            'stipend_or_ctc': ev.stipend_or_ctc,
+            'application_deadline': ev.application_deadline,
+            'exam_date': ev.exam_date,
+            'is_official_source': bool(ev.is_official_source),
+            'telegram_notified': False,
+        }
+    else:
+        record = {
+            'user_id': user_id,
+            'title': "Manually Saved Lead",
+            'company': "External Link" if clean_url else "Pasted Job",
+            'description': combined_text[:500],
+            'source_url': clean_url or "manual://capture",
+            'apply_url': clean_url,
+            'match_score': 50,
+            'schedule_conflict': False,
+            'legitimacy_score': 75,
+            'fraud_risk_score': 0,
+            'credibility_flags': [],
+            'pros': ["Manually captured by user"],
+            'cons': ["Could not auto-extract full structured details"],
+            'raw_text': combined_text[:20000],
+            'source_name': source_name,
+            'source_tier': 'TIER_1_TRUSTED',
+            'category': 'Job',
+            'tags': ["Manual 📌"],
+            'status': 'INBOX',
+            'is_official_source': False,
+            'telegram_notified': False,
+        }
+
+    inserted = db.table('opportunities').insert(record).execute()
+    return inserted.data[0] if inserted.data else record

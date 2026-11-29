@@ -12,7 +12,7 @@ from supabase import create_client
 from dotenv import load_dotenv
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from services import extract_and_evaluate_opportunities, is_fuzzy_duplicate, is_expired_deadline
+from services import extract_and_evaluate_opportunities, is_fuzzy_duplicate, is_expired_deadline, matches_muted_keywords
 from notifier import async_notify_new_opportunity
 
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '.env'))
@@ -493,6 +493,11 @@ async def poll_ats_sources_for_user(db, user_id: str, profile: dict, schedule: l
                 jobs = []
 
             for job in jobs:
+                muted_kw = matches_muted_keywords(profile, job.get('title', ''), job.get('company', ''), job.get('description', ''))
+                if muted_kw:
+                    print(f"[Muted] Skipped due to user dealbreaker keyword: '{muted_kw}' ({job.get('title')})")
+                    continue
+
                 raw_text = (
                     f"Official ATS Posting ({platform.title()})\n"
                     f"Title: {job['title']}\n"

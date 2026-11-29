@@ -175,3 +175,33 @@ export async function syncAtsNow(): Promise<{ message: string }> {
   if (!res.ok) throw new Error("Failed to start ATS sync");
   return res.json();
 }
+
+export interface CuratedAtsCompany {
+  name: string;
+  platform: string;
+  url: string;
+  category: string;
+}
+
+export async function fetchCuratedAts(): Promise<CuratedAtsCompany[]> {
+  const res = await apiFetch(`/sources/curated-ats`);
+  if (!res.ok) throw new Error("Failed to fetch curated ATS directory");
+  const data = await res.json();
+  return data.companies || [];
+}
+
+export async function captureManualOpportunity(payload: {
+  url?: string;
+  raw_text?: string;
+}): Promise<{ message: string; opportunity: Opportunity }> {
+  const res = await apiFetch(`/opportunities/manual`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Failed to capture opportunity");
+  }
+  return res.json();
+}

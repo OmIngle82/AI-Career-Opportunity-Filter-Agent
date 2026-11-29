@@ -33,6 +33,7 @@ CREATE TABLE user_profiles (
     telegram_chat_id TEXT,
     min_alert_score INTEGER DEFAULT 60,
     daily_digest_enabled BOOLEAN DEFAULT TRUE,
+    muted_keywords TEXT[] DEFAULT '{}',
     
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
@@ -125,3 +126,6 @@ $$ LANGUAGE plpgsql;
 
 -- Optional: If pg_cron extension is enabled on Supabase, schedule it daily at 03:00 UTC:
 -- SELECT cron.schedule('purge-expired-opportunities', '0 3 * * *', 'SELECT delete_expired_opportunities(30);');
+
+-- Idempotent additive migrations for existing databases
+ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS muted_keywords TEXT[] DEFAULT '{}';

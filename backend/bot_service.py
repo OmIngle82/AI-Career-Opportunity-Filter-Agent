@@ -248,6 +248,59 @@ def handle_bot_command(db, text: str, chat_id) -> list[dict]:
     return []
 
 
+def handle_bot_paste_to_track(db, text: str, chat_id) -> list[dict]:
+    """
+    Handles non-command messages (URL or pasted job description) sent to the Telegram bot:
+    resolves user_id via telegram_chat_id, scores & saves the opportunity, and returns
+    a formatted reply spec with match score, pros/cons, and inline action buttons.
+    """
+    clean = (text or "").strip()
+    if not clean or clean.startswith("/"):
+        return []
+
+    user_id = _resolve_user_id_by_chat(db, chat_id)
+    if not user_id:
+        return [{
+            "text": (
+                f"⚠️ Your Telegram Chat ID (`{chat_id}`) is not linked to an account yet.\n"
+                "Open **Preferences** on the web dashboard, paste this Chat ID, and save!"
+            ),
+            "url_row": None,
+            "action_row": None,
+        }]
+
+    from services import capture_manual_opportunity
+
+    opp = capture_manual_opportunity(
+        db=db,
+        user_id=user_id,
+        raw_text=clean,
+        source_name="Telegram Paste-to-Track",
+    )
+
+    title = opp.get("title", "Saved Opportunity")
+    company = opp.get("company", "Unknown Company")
+    score = opp.get("match_score", 0)
+    apply_url = opp.get("apply_url") or opp.get("source_url", "")
+    opp_id = opp.get("id")
+    pros = opp.get("pros") or []
+    cons = opp.get("cons") or []
+
+    lines = [
+        f"📌 **Tracked & Scored!**",
+        f"💼 **{title}**",
+        f"🏢 {company} | 🎯 Match: **{score}/100**",
+    ]
+    if pros:
+        lines.append("✅ **Pros:** " + " • ".join(str(p) for p in pros[:2]))
+    if cons:
+        lines.append("⚠️ **Cons:** " + " • ".join(str(c) for c in cons[:2]))
+
+    url_row = [{"text": "👉 Apply Now", "url": apply_url}] if apply_url and apply_url.startswith(("http://", "https://")) else None
+    action_row = _build_action_row_spec(opp_id) if opp_id else None
+    return [{"text": "\n".join(lines), "url_row": url_row, "action_row": action_row}]
+
+
 def _to_telethon_buttons(spec: dict):
     rows = []
     if spec.get("url_row"):
@@ -303,7 +356,10 @@ async def process_telegram_webhook_update(update: dict):
         if not text or not chat_id:
             return
 
-        replies = await asyncio.to_thread(handle_bot_command, db, text, chat_id)
+        if text.strip().startswith('/'):
+            replies = await asyncio.to_thread(handle_bot_command, db, text, chat_id)
+        else:
+            replies = await asyncio.to_thread(handle_bot_paste_to_track, db, text, chat_id)
         for spec in replies:
             payload = {
                 "chat_id": chat_id,
@@ -369,6 +425,24 @@ async def start_bot_service():
                     )
             except Exception as e:
                 await event.respond(f"⚠️ Command failed: {e}")
+
+        @client.on(events.NewMessage)
+        async def on_paste_to_track(event):
+            raw = (event.raw_text or "").strip()
+            if not raw or raw.startswith('/'):
+                return
+            try:
+                db = get_db()
+                replies = await asyncio.to_thread(handle_bot_paste_to_track, db, raw, event.chat_id)
+                for spec in replies:
+                    await client.send_message(
+                        event.chat_id,
+                        spec["text"],
+                        buttons=_to_telethon_buttons(spec),
+                        parse_mode="md",
+                    )
+            except Exception as e:
+                await event.respond(f"⚠️ Could not track job: {e}")
 
         await client.run_until_disconnected()
     except Exception as e:

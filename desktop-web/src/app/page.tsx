@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { cleanupInbox, fetchOpportunities, Opportunity, apiFetch } from "@/lib/api";
 import OpportunityCard from "@/components/OpportunityCard";
 import AddSourceModal from "@/components/AddSourceModal";
+import AddJobModal from "@/components/AddJobModal";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { 
   Loader2, 
@@ -42,6 +43,7 @@ export default function Dashboard() {
   const [isCleaningInbox, setIsCleaningInbox] = useState(false);
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isAddJobOpen, setIsAddJobOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isCrawling, setIsCrawling] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -196,6 +198,13 @@ export default function Dashboard() {
               <span>Preferences</span>
             </Link>
             <button 
+              onClick={() => setIsAddJobOpen(true)}
+              className="flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-indigo-600 dark:text-indigo-400 font-medium rounded-xl transition-all border border-indigo-200 dark:border-indigo-800/60 shadow-sm"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Job</span>
+            </button>
+            <button 
               onClick={() => setIsModalOpen(true)}
               className="flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl transition-all border border-slate-200 dark:border-slate-700 shadow-sm"
             >
@@ -234,7 +243,14 @@ export default function Dashboard() {
         </header>
 
         {/* Mobile Non-Sticky Action Bar */}
-        <div className="grid grid-cols-3 gap-2 mb-5 md:hidden">
+        <div className="grid grid-cols-2 gap-2 mb-5 md:hidden">
+          <button 
+            onClick={() => setIsAddJobOpen(true)}
+            className="flex items-center justify-center gap-1.5 px-2.5 py-2.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-indigo-600 dark:text-indigo-400 rounded-xl transition-all border border-indigo-200 dark:border-indigo-800/60 shadow-sm text-xs font-semibold"
+          >
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Add Job</span>
+          </button>
           <button 
             onClick={() => setIsModalOpen(true)}
             className="flex items-center justify-center gap-1.5 px-2.5 py-2.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-xl transition-all border border-slate-200 dark:border-slate-800 shadow-sm text-xs font-semibold"
@@ -259,6 +275,15 @@ export default function Dashboard() {
             <span className="truncate">Deep Crawl</span>
           </button>
         </div>
+
+        <AddJobModal
+          isOpen={isAddJobOpen}
+          onClose={() => setIsAddJobOpen(false)}
+          onCaptured={(newOpp) => {
+            setOpportunities((prev) => [newOpp, ...prev]);
+            setActiveStatusTab('INBOX');
+          }}
+        />
 
         <AddSourceModal 
           isOpen={isModalOpen} 

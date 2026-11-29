@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { apiFetch, deleteSource, fetchSources, SourceItem, syncAtsNow, testAtsUrl, TestAtsResult } from "@/lib/api";
-import { X, Plus, Loader2, CheckCircle2, RefreshCw, Trash2, FlaskConical } from "lucide-react";
+import { apiFetch, CuratedAtsCompany, deleteSource, fetchCuratedAts, fetchSources, SourceItem, syncAtsNow, testAtsUrl, TestAtsResult } from "@/lib/api";
+import { X, Plus, Loader2, CheckCircle2, RefreshCw, Trash2, FlaskConical, Building2, Check } from "lucide-react";
 import { toast } from "sonner";
 
 interface Props {
@@ -28,6 +28,8 @@ export default function AddSourceModal({ isOpen, onClose, onSuccess }: Props) {
   const [testResult, setTestResult] = useState<TestAtsResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
   const [sources, setSources] = useState<SourceItem[]>([]);
+  const [curatedCompanies, setCuratedCompanies] = useState<CuratedAtsCompany[]>([]);
+  const [togglingUrl, setTogglingUrl] = useState<string | null>(null);
   const [syncingAts, setSyncingAts] = useState(false);
 
   const loadSources = async () => {
@@ -42,9 +44,12 @@ export default function AddSourceModal({ isOpen, onClose, onSuccess }: Props) {
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
-    fetchSources()
-      .then((items) => {
-        if (!cancelled) setSources(items);
+    Promise.all([fetchSources(), fetchCuratedAts()])
+      .then(([items, curated]) => {
+        if (!cancelled) {
+          setSources(items);
+          setCuratedCompanies(curated);
+        }
       })
       .catch(() => {});
     return () => {
@@ -107,6 +112,44 @@ export default function AddSourceModal({ isOpen, onClose, onSuccess }: Props) {
       toast.success("Source removed");
     } catch {
       toast.error("Failed to delete source");
+    }
+  };
+
+  const handleToggleCurated = async (company: CuratedAtsCompany) => {
+    const existing = sources.find(
+      (s) => s.url_or_identifier.trim().toLowerCase() === company.url.trim().toLowerCase()
+    );
+    setTogglingUrl(company.url);
+    try {
+      if (existing) {
+        await deleteSource(existing.id);
+        setSources((prev) => prev.filter((s) => s.id !== existing.id));
+        toast.success(`Removed ${company.name} from watchlist`);
+      } else {
+        const res = await apiFetch(`/sources`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: company.name,
+            url_or_identifier: company.url,
+            source_type: "ATS",
+            source_tier: "TIER_1_TRUSTED",
+          }),
+        });
+        if (!res.ok) throw new Error("Failed to add company");
+        const data = await res.json();
+        if (data.source) {
+          setSources((prev) => [...prev, data.source]);
+        } else {
+          await loadSources();
+        }
+        toast.success(`Added ${company.name} (${company.platform})!`);
+        onSuccess();
+      }
+    } catch {
+      toast.error(`Could not update ${company.name}`);
+    } finally {
+      setTogglingUrl(null);
     }
   };
 
@@ -262,6 +305,75 @@ export default function AddSourceModal({ isOpen, onClose, onSuccess }: Props) {
             Save Source
           </button>
         </form>
+
+        {/* 1-Click Company Watchlist */}
+        {curatedCompanies.length > 0 && (
+          <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-1.5">
+                <Building2 className="w-4 h-4 text-indigo-500 shrink-0" />
+                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200">1-Click Company Watchlist</h3>
+              </div>
+              <span className="text-[11px] text-slate-400">India &amp; Remote Tech</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
+              {curatedCompanies.map((company) => {
+                const isAdded = sources.some(
+                  (s) => s.url_or_identifier.trim().toLowerCase() === company.url.trim().toLowerCase()
+                );
+                const isBusy = togglingUrl === company.url;
+                return (
+                  <button
+                    key={company.url}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => handleToggleCurated(company)}
+                    className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border text-left transition-all ${
+                      isAdded
+                        ? "bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800"
+                        : "bg-slate-50 dark:bg-slate-800/50 border-slate-200/80 dark:border-slate-700/60 hover:border-indigo-300 dark:hover:border-indigo-700"
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                          {company.name}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 shrink-0">
+                          {company.platform}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        {company.category}
+                      </p>
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold shrink-0 ${
+                        isAdded
+                          ? "bg-emerald-600 text-white"
+                          : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
+                      }`}
+                    >
+                      {isBusy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : isAdded ? (
+                        <>
+                          <Check className="w-3 h-3" />
+                          Added
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-3 h-3" />
+                          Add
+                        </>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Saved ATS Boards */}
         {atsSources.length > 0 && (
