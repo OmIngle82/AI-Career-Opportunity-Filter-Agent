@@ -199,7 +199,7 @@ export default function OpportunityCard({ opportunity, onStatusChange }: Props) 
   const examDateFormatted = opportunity.exam_date ? formatDate(opportunity.exam_date) : "";
 
   return (
-    <div className="flex flex-col bg-white dark:bg-slate-900 rounded-2xl shadow-sm hover:shadow-md transition-all duration-200 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 relative overflow-hidden">
+    <div className="flex flex-col bg-white dark:bg-slate-900 rounded-2xl shadow-sm hover:shadow-md transition-shadow duration-200 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 relative overflow-hidden">
 
       {/* Top Header */}
       <div className="flex justify-between items-start mb-3 sm:mb-4 gap-3">

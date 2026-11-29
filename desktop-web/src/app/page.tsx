@@ -24,6 +24,7 @@ import {
   ArrowUpDown
 } from "lucide-react";
 import Link from "next/link";
+import Image from "next/image";
 import { createClient } from "@supabase/supabase-js";
 import { toast } from "sonner";
 import { useAuth } from "@/lib/AuthContext";
@@ -143,13 +144,23 @@ export default function Dashboard() {
     <div className="min-h-screen p-3 sm:p-4 md:p-8">
       <div className="max-w-7xl mx-auto">
         <header className="flex items-center justify-between gap-3 mb-4 md:mb-10 sticky top-0 bg-slate-50/90 dark:bg-slate-950/90 backdrop-blur-xl z-20 py-3 md:py-4 border-b border-slate-200 dark:border-slate-800 -mx-3 px-3 sm:-mx-4 sm:px-4 md:mx-0 md:px-0">
-          <div className="min-w-0">
-            <h1 className="text-xl sm:text-2xl md:text-4xl font-extrabold bg-gradient-to-r from-indigo-500 to-cyan-500 bg-clip-text text-transparent truncate">
-              AI Career Filter
-            </h1>
-            <p className="hidden sm:block text-slate-500 dark:text-slate-400 mt-1 md:mt-2 text-xs md:text-base">
-              Your personalized, AI-scored opportunities dashboard.
-            </p>
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <Image
+              src="/logo.svg"
+              alt="AI Career Filter Logo"
+              width={40}
+              height={40}
+              className="w-8 h-8 sm:w-9 sm:h-9 md:w-10 md:h-10 rounded-xl shadow-xs shrink-0"
+              priority
+            />
+            <div className="min-w-0">
+              <h1 className="text-xl sm:text-2xl md:text-4xl font-extrabold bg-gradient-to-r from-indigo-500 to-cyan-500 bg-clip-text text-transparent truncate">
+                AI Career Filter
+              </h1>
+              <p className="hidden sm:block text-slate-500 dark:text-slate-400 mt-0.5 md:mt-1 text-xs md:text-base">
+                Your personalized, AI-scored opportunities dashboard.
+              </p>
+            </div>
           </div>
           
           {/* Mobile Compact Header Controls */}
