@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Opportunity, PrepAnalysis, updateOpportunityStatus, generateColdOutreach, generatePrepAnalysis } from "@/lib/api";
+import { Opportunity, OutreachTone, PrepAnalysis, updateOpportunityStatus, generateColdOutreach, generatePrepAnalysis } from "@/lib/api";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -18,7 +18,8 @@ import {
   Loader2,
   ShieldCheck,
   GraduationCap,
-  Timer
+  Timer,
+  RefreshCw
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -76,6 +77,7 @@ export default function OpportunityCard({ opportunity, onStatusChange }: Props) 
   const [pitchDraft, setPitchDraft] = useState<string | null>(opportunity.cold_outreach_draft || null);
   const [isGeneratingPitch, setIsGeneratingPitch] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [outreachTone, setOutreachTone] = useState<OutreachTone>('linkedin_dm');
   const [showPrep, setShowPrep] = useState(false);
   const [prepData, setPrepData] = useState<PrepAnalysis | null>(opportunity.prep_analysis || null);
   const [isGeneratingPrep, setIsGeneratingPrep] = useState(false);
@@ -127,8 +129,9 @@ export default function OpportunityCard({ opportunity, onStatusChange }: Props) 
     }
   };
 
-  const handleGeneratePitch = async () => {
-    if (pitchDraft) {
+  const handleGeneratePitch = async (toneOverride?: OutreachTone, forceRefresh = false) => {
+    const activeTone = toneOverride || outreachTone;
+    if (!toneOverride && !forceRefresh && pitchDraft) {
       setShowPitch(!showPitch);
       return;
     }
@@ -136,14 +139,19 @@ export default function OpportunityCard({ opportunity, onStatusChange }: Props) 
     setShowPitch(true);
     setIsGeneratingPitch(true);
     try {
-      const draft = await generateColdOutreach(opportunity.id);
+      const draft = await generateColdOutreach(opportunity.id, activeTone, forceRefresh);
       setPitchDraft(draft);
-      toast.success("Tailored recruiter pitch generated!");
+      toast.success(forceRefresh ? "Outreach regenerated!" : "Tailored recruiter pitch generated!");
     } catch {
       toast.error("Could not generate pitch");
     } finally {
       setIsGeneratingPitch(false);
     }
+  };
+
+  const handleToneChange = (tone: OutreachTone) => {
+    setOutreachTone(tone);
+    handleGeneratePitch(tone, true);
   };
 
   const handleCopyPitch = () => {
@@ -154,22 +162,34 @@ export default function OpportunityCard({ opportunity, onStatusChange }: Props) 
     setTimeout(() => setCopied(false), 2500);
   };
 
-  const handleGeneratePrep = async () => {
-    if (prepData) {
+  const handleGeneratePrep = async (forceRefresh = false) => {
+    if (!forceRefresh && prepData) {
       setShowPrep(!showPrep);
       return;
     }
     setShowPrep(true);
     setIsGeneratingPrep(true);
     try {
-      const prep = await generatePrepAnalysis(opportunity.id);
+      const prep = await generatePrepAnalysis(opportunity.id, forceRefresh);
       setPrepData(prep);
-      toast.success("Prep & Skill-Gap plan ready!");
+      toast.success(forceRefresh ? "Prep plan refreshed from resume!" : "Prep & Skill-Gap plan ready!");
     } catch {
       toast.error("Could not generate prep analysis");
     } finally {
       setIsGeneratingPrep(false);
     }
+  };
+
+  const handleCopyKeyword = (kw: string) => {
+    navigator.clipboard.writeText(kw);
+    toast.success(`Copied "${kw}"`);
+  };
+
+  const handleCopyAllKeywords = () => {
+    const kws = prepData?.missing_skills_or_topics || [];
+    if (!kws.length) return;
+    navigator.clipboard.writeText(kws.join(", "));
+    toast.success("Copied all missing keywords!");
   };
 
   const relativeTime = opportunity.created_at ? formatRelativeTime(opportunity.created_at) : "";
@@ -290,9 +310,20 @@ export default function OpportunityCard({ opportunity, onStatusChange }: Props) 
       {/* Prep & Skill-Gap Expandable Section */}
       {showPrep && (
         <div className="mb-4 p-3 sm:p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/50 transition-all">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-900 dark:text-emerald-300 mb-2">
-            <GraduationCap className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>Prep &amp; Skill-Gap Plan</span>
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-900 dark:text-emerald-300">
+              <GraduationCap className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>Prep &amp; Skill-Gap Plan</span>
+            </div>
+            <button
+              onClick={() => handleGeneratePrep(true)}
+              disabled={isGeneratingPrep}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-white dark:bg-slate-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 rounded-lg border border-emerald-200 dark:border-emerald-700 transition-colors disabled:opacity-50"
+              title="Regenerate using latest resume"
+            >
+              <RefreshCw className={`w-3 h-3 ${isGeneratingPrep ? 'animate-spin' : ''}`} />
+              <span>Regenerate</span>
+            </button>
           </div>
           {isGeneratingPrep ? (
             <div className="flex items-center justify-center py-4 text-xs text-emerald-700 dark:text-emerald-400 gap-2">
@@ -309,9 +340,31 @@ export default function OpportunityCard({ opportunity, onStatusChange }: Props) 
                 </div>
               )}
               {prepData.missing_skills_or_topics?.length > 0 && (
-                <div>
-                  <span className="font-semibold text-amber-700 dark:text-amber-400">Brush Up On: </span>
-                  {prepData.missing_skills_or_topics.join(' • ')}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-amber-700 dark:text-amber-400">Brush Up / Missing Keywords:</span>
+                    <button
+                      onClick={handleCopyAllKeywords}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300 bg-amber-100/80 dark:bg-amber-900/40 hover:bg-amber-200/80 rounded-md border border-amber-300 dark:border-amber-700 transition-colors"
+                    >
+                      <Copy className="w-2.5 h-2.5" />
+                      Copy Missing Keywords
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {prepData.missing_skills_or_topics.map((kw, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => handleCopyKeyword(kw)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-white dark:bg-slate-800 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-700/60 hover:bg-amber-50 dark:hover:bg-amber-950/40 transition-colors"
+                        title="Click to copy keyword"
+                      >
+                        <span>{kw}</span>
+                        <Copy className="w-2.5 h-2.5 opacity-60" />
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
               {prepData.prep_checklist?.length > 0 && (
@@ -333,27 +386,61 @@ export default function OpportunityCard({ opportunity, onStatusChange }: Props) 
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-900 dark:text-indigo-300">
               <Sparkles className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
               <span className="sm:hidden">Recruiter Pitch</span>
-              <span className="hidden sm:inline">Tailored Recruiter Pitch (LinkedIn / Email)</span>
+              <span className="hidden sm:inline">Tailored Recruiter Pitch</span>
             </span>
-            {pitchDraft && (
+            <div className="flex items-center gap-1.5">
               <button
-                onClick={handleCopyPitch}
-                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-white dark:bg-slate-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 rounded-lg border border-indigo-200 dark:border-indigo-700 transition-colors shadow-2xs"
-                title="Copy to clipboard"
+                onClick={() => handleGeneratePitch(outreachTone, true)}
+                disabled={isGeneratingPitch}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 bg-white dark:bg-slate-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 rounded-lg border border-indigo-200 dark:border-indigo-700 transition-colors disabled:opacity-50"
+                title="Regenerate pitch"
               >
-                {copied ? <CheckCheck className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                <span>{copied ? "Copied" : "Copy"}</span>
+                <RefreshCw className={`w-3 h-3 ${isGeneratingPitch ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">Regenerate</span>
               </button>
-            )}
+              {pitchDraft && (
+                <button
+                  onClick={handleCopyPitch}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 bg-white dark:bg-slate-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 rounded-lg border border-indigo-200 dark:border-indigo-700 transition-colors shadow-2xs"
+                  title="Copy to clipboard"
+                >
+                  {copied ? <CheckCheck className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                  <span>{copied ? "Copied" : "Copy"}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 3-Tab Tone Switcher */}
+          <div className="grid grid-cols-3 gap-1 mb-2.5 bg-white/70 dark:bg-slate-900/60 p-1 rounded-lg border border-indigo-100 dark:border-indigo-900/40">
+            {([
+              { id: 'linkedin_dm', label: 'LinkedIn DM' },
+              { id: 'referral_request', label: 'Referral' },
+              { id: 'cold_email', label: 'Cold Email' },
+            ] as { id: OutreachTone; label: string }[]).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                disabled={isGeneratingPitch}
+                onClick={() => handleToneChange(t.id)}
+                className={`py-1 px-1.5 rounded-md text-[11px] font-semibold transition-all truncate ${
+                  outreachTone === t.id
+                    ? 'bg-indigo-600 text-white shadow-2xs'
+                    : 'text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/60'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
 
           {isGeneratingPitch ? (
             <div className="flex items-center justify-center py-4 text-xs text-indigo-600 dark:text-indigo-400 gap-2">
               <Loader2 className="w-4 h-4 animate-spin" />
-              <span>Analyzing resume & drafting outreach with Gemini...</span>
+              <span>Drafting outreach with Gemini...</span>
             </div>
           ) : (
-            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed italic bg-white/60 dark:bg-slate-900/60 p-2.5 rounded-lg border border-indigo-100 dark:border-indigo-900/30">
+            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed italic whitespace-pre-wrap bg-white/60 dark:bg-slate-900/60 p-2.5 rounded-lg border border-indigo-100 dark:border-indigo-900/30">
               &ldquo;{pitchDraft}&rdquo;
             </p>
           )}
@@ -409,7 +496,7 @@ export default function OpportunityCard({ opportunity, onStatusChange }: Props) 
           <div className="grid grid-cols-2 gap-1 pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
             {/* Prep & Skill-Gap Trigger */}
             <button
-              onClick={handleGeneratePrep}
+              onClick={() => handleGeneratePrep(false)}
               className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-semibold transition-all min-w-0 ${showPrep
                 ? 'bg-emerald-600 text-white'
                 : 'text-emerald-700 dark:text-emerald-400 bg-white/70 dark:bg-slate-900/50 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 border border-emerald-200/60 dark:border-emerald-800/40'
@@ -422,7 +509,7 @@ export default function OpportunityCard({ opportunity, onStatusChange }: Props) 
 
             {/* AI Pitch Trigger */}
             <button
-              onClick={handleGeneratePitch}
+              onClick={() => handleGeneratePitch(undefined, false)}
               className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-semibold transition-all min-w-0 ${showPitch
                 ? 'bg-indigo-600 text-white'
                 : 'text-indigo-600 dark:text-indigo-400 bg-white/70 dark:bg-slate-900/50 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 border border-indigo-200/60 dark:border-indigo-800/40'

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { fetchOpportunities, Opportunity, apiFetch } from "@/lib/api";
+import { cleanupInbox, fetchOpportunities, Opportunity, apiFetch } from "@/lib/api";
 import OpportunityCard from "@/components/OpportunityCard";
 import AddSourceModal from "@/components/AddSourceModal";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -17,7 +17,11 @@ import {
   CheckCircle2, 
   Archive, 
   Layers,
-  Timer
+  Timer,
+  Search,
+  X,
+  Sparkles,
+  ArrowUpDown
 } from "lucide-react";
 import Link from "next/link";
 import { createClient } from "@supabase/supabase-js";
@@ -32,6 +36,9 @@ export default function Dashboard() {
   const [activeFilter, setActiveFilter] = useState('All');
   const [closingSoonOnly, setClosingSoonOnly] = useState(false);
   const [includeLowMatches, setIncludeLowMatches] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState<'match' | 'newest' | 'closing_soon'>('match');
+  const [isCleaningInbox, setIsCleaningInbox] = useState(false);
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -43,6 +50,23 @@ export default function Dashboard() {
     setOpportunities((prev) =>
       prev.map((opp) => (opp.id === id ? { ...opp, status: newStatus } : opp))
     );
+  };
+
+  const handleCleanInbox = async () => {
+    setIsCleaningInbox(true);
+    try {
+      const res = await cleanupInbox();
+      if (res.cleaned_count > 0) {
+        toast.success(`Archived ${res.cleaned_count} expired or low-match leads`);
+        await loadData(includeLowMatches);
+      } else {
+        toast.info("Inbox is already clean!");
+      }
+    } catch {
+      toast.error("Failed to clean inbox");
+    } finally {
+      setIsCleaningInbox(false);
+    }
   };
 
   const handleSync = async () => {
@@ -271,6 +295,7 @@ export default function Dashboard() {
             }
           ];
 
+          const q = searchQuery.trim().toLowerCase();
           const filteredOpportunities = opportunities
             .filter((opp) => {
               const oppStatus = opp.status || 'INBOX';
@@ -283,13 +308,28 @@ export default function Dashboard() {
               if (closingSoonOnly && !opp.application_deadline) {
                 return false;
               }
+              if (q) {
+                const title = (opp.title || '').toLowerCase();
+                const company = (opp.company || '').toLowerCase();
+                const tagsStr = (opp.tags || []).join(' ').toLowerCase();
+                if (!title.includes(q) && !company.includes(q) && !tagsStr.includes(q)) {
+                  return false;
+                }
+              }
               return true;
             })
             .sort((a, b) => {
-              if (!closingSoonOnly) return 0;
-              const da = a.application_deadline ? new Date(a.application_deadline).getTime() : Number.MAX_SAFE_INTEGER;
-              const db = b.application_deadline ? new Date(b.application_deadline).getTime() : Number.MAX_SAFE_INTEGER;
-              return da - db;
+              if (sortBy === 'closing_soon' || closingSoonOnly) {
+                const da = a.application_deadline ? new Date(a.application_deadline).getTime() : a.exam_date ? new Date(a.exam_date).getTime() : Number.MAX_SAFE_INTEGER;
+                const db = b.application_deadline ? new Date(b.application_deadline).getTime() : b.exam_date ? new Date(b.exam_date).getTime() : Number.MAX_SAFE_INTEGER;
+                return da - db;
+              }
+              if (sortBy === 'newest') {
+                const ta = a.created_at ? new Date(a.created_at).getTime() : 0;
+                const tb = b.created_at ? new Date(b.created_at).getTime() : 0;
+                return tb - ta;
+              }
+              return (b.match_score || 0) - (a.match_score || 0);
             });
 
           return (
@@ -326,7 +366,7 @@ export default function Dashboard() {
               </div>
 
               {/* Category Filter Pills & Student Controls */}
-              <div className="flex items-center gap-1.5 sm:gap-2 mb-6 sm:mb-8 overflow-x-auto pb-2 scrollbar-hide -mx-3 px-3 sm:mx-0 sm:px-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 mb-3 overflow-x-auto pb-2 scrollbar-hide -mx-3 px-3 sm:mx-0 sm:px-0">
                 {['All', 'Job', 'Internship', 'Exam', 'Hackathon', 'Other'].map((f) => (
                   <button
                     key={f}
@@ -361,6 +401,55 @@ export default function Dashboard() {
                 >
                   {includeLowMatches ? "Showing <60 Matches" : "Include <60 Matches"}
                 </button>
+              </div>
+
+              {/* Search, Sort & 1-Tap Inbox Hygiene Toolbar */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 mb-6 sm:mb-8">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search role, company, or #tag..."
+                    className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                      aria-label="Clear search"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+                  <div className="relative flex items-center">
+                    <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
+                    <select
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as 'match' | 'newest' | 'closing_soon')}
+                      aria-label="Sort opportunities"
+                      className="w-full sm:w-auto pl-8 pr-3 py-2 text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      <option value="match">Highest Match</option>
+                      <option value="newest">Newest</option>
+                      <option value="closing_soon">Closing Soonest</option>
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCleanInbox}
+                    disabled={isCleaningInbox}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-slate-700 dark:text-slate-200 hover:text-rose-700 dark:hover:text-rose-300 border border-slate-200 dark:border-slate-800 transition-colors disabled:opacity-50"
+                    title="Archive expired or low-match (<60) leads in Inbox"
+                  >
+                    {isCleaningInbox ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5 text-amber-500" />}
+                    <span>Clean Inbox</span>
+                  </button>
+                </div>
               </div>
 
               {loading ? (

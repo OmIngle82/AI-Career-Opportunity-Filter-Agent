@@ -1,10 +1,10 @@
 from dotenv import load_dotenv
 load_dotenv()
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, UploadFile, File, Request
+from fastapi import FastAPI, HTTPException, BackgroundTasks, UploadFile, File, Request, Body
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import List
+from typing import List, Literal
 import os
 from urllib.parse import urlparse
 import re
@@ -18,6 +18,7 @@ from services import (
     refine_directive,
     generate_cold_outreach,
     generate_prep_analysis,
+    is_expired_deadline,
 )
 import sys
 import traceback
@@ -594,9 +595,18 @@ def update_opportunity_status(
         
     return {"message": "Status updated successfully", "opportunity": res.data[0]}
 
+class OutreachRequest(BaseModel):
+    tone: Literal["linkedin_dm", "referral_request", "cold_email"] = "linkedin_dm"
+    force_refresh: bool = False
+
+class PrepRequest(BaseModel):
+    force_refresh: bool = False
+
+@app.post("/opportunities/{opportunity_id}/outreach")
 @app.post("/opportunities/{opportunity_id}/generate-outreach")
 def generate_outreach_endpoint(
     opportunity_id: str,
+    input_data: OutreachRequest = Body(default_factory=OutreachRequest),
     current_user_id: str = Depends(get_current_user)
 ):
     supabase = get_db()
@@ -605,24 +615,24 @@ def generate_outreach_endpoint(
         raise HTTPException(status_code=404, detail="Opportunity not found")
     opportunity = opp_res.data[0]
 
-    # Return cached draft if already generated
-    if opportunity.get('cold_outreach_draft'):
-        return {"draft": opportunity['cold_outreach_draft'], "cached": True}
+    # Return cached draft only when default tone & not force_refresh
+    if not input_data.force_refresh and input_data.tone == "linkedin_dm" and opportunity.get('cold_outreach_draft'):
+        return {"draft": opportunity['cold_outreach_draft'], "tone": input_data.tone, "cached": True}
 
-    # Fetch user profile
     prof_res = supabase.table('user_profiles').select('*').eq('user_id', current_user_id).execute()
     profile = prof_res.data[0] if prof_res.data else {}
 
     try:
-        draft = generate_cold_outreach(opportunity, profile)
-        supabase.table('opportunities').update({'cold_outreach_draft': draft}).eq('id', opportunity_id).execute()
-        return {"draft": draft, "cached": False}
+        draft = generate_cold_outreach(opportunity, profile, tone=input_data.tone)
+        supabase.table('opportunities').update({'cold_outreach_draft': draft}).eq('id', opportunity_id).eq('user_id', current_user_id).execute()
+        return {"draft": draft, "tone": input_data.tone, "cached": False}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to generate outreach pitch: {str(e)}")
 
 @app.post("/opportunities/{opportunity_id}/prep")
 def generate_prep_endpoint(
     opportunity_id: str,
+    input_data: PrepRequest = Body(default_factory=PrepRequest),
     current_user_id: str = Depends(get_current_user)
 ):
     supabase = get_db()
@@ -631,7 +641,7 @@ def generate_prep_endpoint(
         raise HTTPException(status_code=404, detail="Opportunity not found")
     opportunity = opp_res.data[0]
 
-    if opportunity.get('prep_analysis'):
+    if not input_data.force_refresh and opportunity.get('prep_analysis'):
         return {"prep": opportunity['prep_analysis'], "cached": True}
 
     prof_res = supabase.table('user_profiles').select('*').eq('user_id', current_user_id).execute()
@@ -643,6 +653,35 @@ def generate_prep_endpoint(
         return {"prep": prep, "cached": False}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to generate prep analysis: {str(e)}")
+
+@app.post("/opportunities/cleanup")
+def cleanup_user_inbox(current_user_id: str = Depends(get_current_user)):
+    """Archives user's INBOX opportunities that are expired or below min_alert_score."""
+    supabase = get_db()
+    prof_res = supabase.table('user_profiles').select('min_alert_score').eq('user_id', current_user_id).execute()
+    min_score = 60
+    if prof_res.data and prof_res.data[0].get('min_alert_score') is not None:
+        min_score = prof_res.data[0]['min_alert_score']
+
+    inbox_rows = (
+        supabase.table('opportunities')
+        .select('id, match_score, application_deadline, status')
+        .eq('user_id', current_user_id)
+        .execute()
+    ).data or []
+
+    to_dismiss = []
+    for row in inbox_rows:
+        if (row.get('status') or 'INBOX') != 'INBOX':
+            continue
+        score = row.get('match_score') or 0
+        if score < min_score or is_expired_deadline(row.get('application_deadline')):
+            to_dismiss.append(row['id'])
+
+    if to_dismiss:
+        supabase.table('opportunities').update({'status': 'DISMISSED'}).in_('id', to_dismiss).eq('user_id', current_user_id).execute()
+
+    return {"cleaned_count": len(to_dismiss)}
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check(background_tasks: BackgroundTasks):

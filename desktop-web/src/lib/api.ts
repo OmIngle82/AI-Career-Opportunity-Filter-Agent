@@ -96,22 +96,38 @@ export async function updateOpportunityStatus(
   return data.opportunity;
 }
 
-export async function generateColdOutreach(id: string): Promise<string> {
-  const res = await apiFetch(`/opportunities/${id}/generate-outreach`, {
-    method: "POST"
+export type OutreachTone = 'linkedin_dm' | 'referral_request' | 'cold_email';
+
+export async function generateColdOutreach(
+  id: string,
+  tone: OutreachTone = 'linkedin_dm',
+  forceRefresh = false
+): Promise<string> {
+  const res = await apiFetch(`/opportunities/${id}/outreach`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tone, force_refresh: forceRefresh })
   });
   if (!res.ok) throw new Error("Failed to generate outreach pitch");
   const data = await res.json();
   return data.draft;
 }
 
-export async function generatePrepAnalysis(id: string): Promise<PrepAnalysis> {
+export async function generatePrepAnalysis(id: string, forceRefresh = false): Promise<PrepAnalysis> {
   const res = await apiFetch(`/opportunities/${id}/prep`, {
-    method: "POST"
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ force_refresh: forceRefresh })
   });
   if (!res.ok) throw new Error("Failed to generate prep analysis");
   const data = await res.json();
   return data.prep;
+}
+
+export async function cleanupInbox(): Promise<{ cleaned_count: number }> {
+  const res = await apiFetch(`/opportunities/cleanup`, { method: "POST" });
+  if (!res.ok) throw new Error("Failed to clean inbox");
+  return res.json();
 }
 
 export interface SourceItem {

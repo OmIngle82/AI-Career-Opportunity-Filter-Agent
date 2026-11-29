@@ -408,19 +408,53 @@ def _extract_llm_text(content) -> str:
         return "".join(parts).strip()
     return str(content).strip()
 
-def generate_cold_outreach(opportunity: dict, profile: dict) -> str:
+def generate_cold_outreach(opportunity: dict, profile: dict, tone: str = "linkedin_dm") -> str:
     """
-    Generates a personalized, punchy 3-sentence recruiter cold DM / email pitch
-    highlighting the candidate's exact project alignment with the target role.
+    Generates a personalized recruiter outreach message tailored to the selected tone:
+    - linkedin_dm: concise (< 100 words), conversational, direct ask
+    - referral_request: highlights 2-3 relevant skills/projects and politely asks for a referral
+    - cold_email: sharp Subject line + structured 3-paragraph pitch
     """
     api_key = os.environ.get("GEMINI_API_KEY")
     groq_key = os.getenv("GROQ_API_KEY")
 
     resume_sample = profile.get('raw_resume_text') or profile.get('resume_text') or ''
     candidate_name = resume_sample.split('\n')[0].strip() if resume_sample else "Om Ingle"
+    company = opportunity.get('company') or 'your team'
+
+    if tone == "referral_request":
+        tone_instructions = f"""
+Tone: Polite Employee Referral Request (LinkedIn / Email).
+Guidelines:
+1. 90-130 words max.
+2. Briefly introduce yourself and state interest in the {opportunity.get('title')} role at {company}.
+3. Highlight 2-3 concrete skills/projects from the candidate background that prove strong fit.
+4. Politely ask if they would be open to sharing a referral link or submitting a quick referral.
+5. Return ONLY the message text without surrounding quotes.
+"""
+    elif tone == "cold_email":
+        tone_instructions = f"""
+Tone: Professional Cold Email to Hiring Manager / Recruiter.
+Guidelines:
+1. Start with a crisp "Subject: ..." line on the first line, followed by a blank line.
+2. Write 3 short, structured paragraphs (130-170 words total):
+   - Paragraph 1: Why you're reaching out & interest in {opportunity.get('title')} at {company}.
+   - Paragraph 2: Concrete proof—cite 2 specific technical projects/skills matching the role.
+   - Paragraph 3: Polite call-to-action for a brief chat or resume review.
+3. Return ONLY the Subject and email body without surrounding quotes.
+"""
+    else:
+        tone_instructions = f"""
+Tone: Concise LinkedIn DM.
+Guidelines:
+1. Strictly under 100 words (3-4 punchy sentences).
+2. Conversational, confident, and direct—hook with 1 specific project or skill that solves a need for this role.
+3. Express crisp enthusiasm for {company} and end with a polite direct ask.
+4. Return ONLY the message text without "Subject:" or quotes.
+"""
 
     prompt = f"""
-You are an expert technical career coach. Draft a punchy, highly professional, 3-to-4 sentence cold outreach DM (for LinkedIn or Email) to a hiring manager or recruiter.
+You are an expert technical career coach. Draft a personalized outreach message for a hiring manager, recruiter, or engineer.
 
 Candidate Profile:
 - Name: {candidate_name}
@@ -429,16 +463,11 @@ Candidate Profile:
 
 Target Opportunity:
 - Role: {opportunity.get('title')}
-- Company: {opportunity.get('company')}
+- Company: {company}
 - Key Pros / Alignment: {opportunity.get('pros')}
 - Description: {opportunity.get('description', '')[:500]}
 
-Guidelines:
-1. Max 85 words.
-2. Hook them with 1 specific project or skill (e.g. CropGuard AI, ExamVault, Python/ML) that directly solves a need for this role.
-3. Express crisp enthusiasm for {opportunity.get('company')}.
-4. Conclude with a clear, polite call-to-action (e.g. "Would you be open to a brief 5-minute chat, or may I send over my resume?").
-5. Return ONLY the message text without greetings like "Subject:" or quotes.
+{tone_instructions}
 """
 
     try:
