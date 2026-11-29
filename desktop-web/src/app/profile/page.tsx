@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { UploadCloud, Bot, Loader2, Sparkles, Check, Send, ArrowLeft, LogOut } from "lucide-react";
+import { UploadCloud, Bot, Loader2, Sparkles, Check, Send, ArrowLeft, LogOut, GraduationCap, Briefcase, Bell, FileText, Save } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/AuthContext";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -201,23 +201,55 @@ export default function ProfilePage() {
     }
   };
 
+  const handleQuickSave = async () => {
+    setIsSaving(true);
+    try {
+      const res = await apiFetch(`/profile/save`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          form_preferences: preferences,
+          raw_resume_text: rawResumeText,
+          ai_filter_directive: synthesis.directive,
+          graduation_batch: graduationBatch,
+          degree_branch: degreeBranch,
+          experience_level: experienceLevel,
+          target_exam_tracks: targetExamTracks,
+          telegram_chat_id: telegramChatId,
+          min_alert_score: minAlertScore,
+          daily_digest_enabled: dailyDigestEnabled,
+        })
+      });
+      if (res.ok) {
+        toast.success("Preferences saved!");
+      } else {
+        toast.error("Error saving preferences.");
+      }
+    } catch (err) {
+      console.error(err);
+      toast.error("Network error.");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   if (loading) return <div className="min-h-screen flex items-center justify-center text-slate-500 dark:text-slate-400"><Loader2 className="animate-spin w-8 h-8" /></div>;
 
   return (
     <div className="min-h-screen">
-      <nav className="border-b border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-slate-950/50 backdrop-blur-xl sticky top-0 z-40">
-        <div className="max-w-2xl mx-auto px-4 md:px-6 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-3">
+      <nav className="border-b border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/80 backdrop-blur-xl sticky top-0 z-40">
+        <div className="max-w-6xl mx-auto px-4 md:px-6 h-14 sm:h-16 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
             <Link 
               href="/" 
-              className="p-2 -ml-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="p-2 -ml-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
               aria-label="Back to Dashboard"
             >
               <ArrowLeft className="w-5 h-5" />
             </Link>
-            <span className="font-semibold text-slate-900 dark:text-slate-100 tracking-tight">AI Persona Compiler</span>
+            <span className="font-bold text-slate-900 dark:text-slate-100 tracking-tight truncate">Preferences &amp; AI Persona</span>
           </div>
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <ThemeToggle />
             <div className="flex items-center gap-2 border-l border-slate-200 dark:border-slate-700 pl-2 sm:pl-3">
               <span className="hidden sm:inline text-sm font-medium text-slate-700 dark:text-slate-300">
@@ -235,172 +267,238 @@ export default function ProfilePage() {
         </div>
       </nav>
 
-      <main className="max-w-2xl mx-auto px-4 md:px-6 py-10 pb-32">
-        <div className="mb-8">
-          <h1 className="text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white mb-2">Profile Preferences</h1>
-          <p className="text-slate-500 dark:text-slate-400">Define your precise constraints. Gemini Flash will compile these into a strict directive.</p>
+      <main className="max-w-6xl mx-auto px-4 md:px-6 py-6 sm:py-8 pb-28 md:pb-10">
+        {/* Compact Header + Desktop Primary Actions */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+              Student Profile &amp; Filter Rules
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+              Fine-tune your batch, exam radar, Telegram alerts, and AI scoring directive.
+            </p>
+          </div>
+          <div className="hidden md:flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleQuickSave}
+              disabled={isSaving}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 shadow-xs disabled:opacity-50"
+            >
+              {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              Save Changes
+            </button>
+            <button
+              type="button"
+              onClick={handleGenerateDirective}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm shadow-indigo-600/20"
+            >
+              <Sparkles className="w-4 h-4" />
+              Compile AI Directive
+            </button>
+          </div>
         </div>
 
-        <div className="space-y-6 sm:space-y-8">
-          {/* Student Eligibility & Exam Radar */}
-          <section className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl shadow-sm p-4 sm:p-6">
-            <h2 className="text-lg sm:text-xl font-semibold text-slate-900 dark:text-slate-100 mb-1">Student Eligibility &amp; Exam Radar</h2>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mb-5">Used to automatically reject wrong graduation batches &amp; 2+ yr senior roles.</p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-5">
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Graduation Batch</label>
-                <select value={graduationBatch} onChange={(e) => setGraduationBatch(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md p-2 text-sm text-slate-900 dark:text-slate-100">
-                  {["2025", "2026", "2027", "2028", "2029"].map((yr) => (
-                    <option key={yr} value={yr}>{yr} Batch</option>
-                  ))}
-                </select>
+        {/* 2-Column Bento Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Left Column (7 cols on desktop): Eligibility, Exam Tracks & Career Constraints */}
+          <div className="lg:col-span-7 space-y-5">
+            {/* Student Eligibility & Exam Radar */}
+            <section className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-xs p-4 sm:p-5">
+              <div className="flex items-center gap-2 mb-1">
+                <GraduationCap className="w-4 h-4 text-indigo-500 shrink-0" />
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">Student Eligibility &amp; Exam Radar</h2>
               </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Degree &amp; Branch</label>
-                <input type="text" value={degreeBranch} onChange={(e) => setDegreeBranch(e.target.value)} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-md p-2 text-sm text-slate-900 dark:text-slate-100" placeholder="e.g. B.E. IT/CS" />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Experience Level</label>
-                <select value={experienceLevel} onChange={(e) => setExperienceLevel(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md p-2 text-sm text-slate-900 dark:text-slate-100">
-                  <option value="Student / Fresher (0-1 yr)">Student / Fresher (0-1 yr)</option>
-                  <option value="Internship Only">Internship Only</option>
-                  <option value="0-2 Years">0-2 Years</option>
-                </select>
-              </div>
-            </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">Automatically rejects wrong graduation batches and 2+ yr senior roles.</p>
 
-            <div className="mb-5">
-              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Target Exam &amp; Drive Tracks</label>
-              <div className="flex flex-wrap gap-2">
-                {["GATE", "TCS NQT", "ISRO / DRDO / BARC", "NIC / NIELIT", "Infosys HackWithInfy", "Off-Campus Hackathons"].map((track) => {
-                  const selected = targetExamTracks.includes(track);
-                  return (
-                    <button
-                      type="button"
-                      key={track}
-                      onClick={() =>
-                        setTargetExamTracks((prev) =>
-                          prev.includes(track) ? prev.filter((t) => t !== track) : [...prev, track]
-                        )
-                      }
-                      className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-all ${
-                        selected
-                          ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
-                          : "bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100"
-                      }`}
-                    >
-                      {track}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-slate-100 dark:border-slate-800">
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Telegram Chat ID</label>
-                <input type="text" value={telegramChatId} onChange={(e) => setTelegramChatId(e.target.value)} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-md p-2 text-sm text-slate-900 dark:text-slate-100" placeholder="e.g. 1220500210" />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Min Telegram Alert Score</label>
-                <select value={minAlertScore} onChange={(e) => setMinAlertScore(Number(e.target.value))} className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md p-2 text-sm text-slate-900 dark:text-slate-100">
-                  <option value={50}>50+ (Broad)</option>
-                  <option value={60}>60+ (Recommended)</option>
-                  <option value={75}>75+ (High Match Only)</option>
-                </select>
-              </div>
-              <div className="flex items-end pb-1">
-                <label className="inline-flex items-center gap-2.5 cursor-pointer text-sm font-medium text-slate-700 dark:text-slate-300">
-                  <input type="checkbox" checked={dailyDigestEnabled} onChange={(e) => setDailyDigestEnabled(e.target.checked)} className="w-4 h-4 rounded text-indigo-600" />
-                  Daily Morning Digest
-                </label>
-              </div>
-            </div>
-          </section>
-
-          {/* Career & Roles */}
-          <section className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl shadow-sm p-6">
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 mb-6">Career & Roles</h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Target Titles</label>
-                <input type="text" value={preferences.roles || ""} onChange={(e) => setPreferences({ ...preferences, roles: e.target.value })} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-md p-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-shadow text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500" placeholder="e.g. SDE, Data Analyst, Product Manager" />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Tech Stack / Skills</label>
-                <input type="text" value={preferences.tech_stack || ""} onChange={(e) => setPreferences({ ...preferences, tech_stack: e.target.value })} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-md p-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-shadow text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500" placeholder="e.g. React, Python, SQL" />
-              </div>
-            </div>
-          </section>
-
-          {/* Location & Work Mode */}
-          <section className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl shadow-sm p-6">
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 mb-6">Location & Work Mode</h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Preferred Cities</label>
-                <input type="text" value={preferences.locations || ""} onChange={(e) => setPreferences({ ...preferences, locations: e.target.value })} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-md p-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-shadow text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500" placeholder="e.g. Pune, Bangalore, Delhi" />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Work Modes</label>
-                <input type="text" value={preferences.work_modes || ""} onChange={(e) => setPreferences({ ...preferences, work_modes: e.target.value })} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-md p-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-shadow text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500" placeholder="e.g. Remote Only, Hybrid acceptable" />
-              </div>
-            </div>
-          </section>
-
-          {/* Commitments & Comp */}
-          <section className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl shadow-sm p-6">
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 mb-6">Commitments & Compensation</h2>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Min Salary</label>
-                <input type="text" value={preferences.min_salary || ""} onChange={(e) => setPreferences({ ...preferences, min_salary: e.target.value })} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-md p-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-shadow text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500" placeholder="e.g. 50k INR/month" />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Active Commitments</label>
-                <input type="text" value={preferences.active_commitments || ""} onChange={(e) => setPreferences({ ...preferences, active_commitments: e.target.value })} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-md p-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-shadow text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500" placeholder="e.g. Full-time Student" />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Target Exams</label>
-                <input type="text" value={preferences.target_exams || ""} onChange={(e) => setPreferences({ ...preferences, target_exams: e.target.value })} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-md p-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-shadow text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500" placeholder="e.g. UPSC, GATE 2027" />
-              </div>
-            </div>
-          </section>
-
-          {/* Resume Upload */}
-          <section className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl shadow-sm p-6">
-            <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100 mb-2">Resume Context</h2>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">Upload your PDF resume. We&apos;ll parse it so the AI knows exactly what you&apos;ve done.</p>
-            
-            <div 
-              className="border-2 border-dashed border-slate-200 dark:border-slate-700 hover:border-indigo-500 dark:hover:border-indigo-500 rounded-xl p-8 flex flex-col items-center justify-center text-center cursor-pointer transition-colors bg-slate-50 dark:bg-slate-800/50 mb-6"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <UploadCloud className="w-10 h-10 text-indigo-500 mb-3" />
-              <p className="text-slate-700 dark:text-slate-300 font-medium">{uploading ? "Parsing..." : "Click to Upload PDF Resume"}</p>
-              <p className="text-slate-400 dark:text-slate-500 text-sm mt-1">PyMuPDF will instantly extract text</p>
-              <input type="file" accept=".pdf" className="hidden" ref={fileInputRef} onChange={handleFileUpload} />
-            </div>
-
-            {rawResumeText && (
-              <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
-                <p className="text-xs font-semibold text-indigo-500 mb-2 uppercase tracking-wider">Extracted Raw Text</p>
-                <div className="h-40 overflow-y-auto text-xs text-slate-600 dark:text-slate-400 font-mono whitespace-pre-wrap pr-4 custom-scrollbar">
-                  {rawResumeText}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">Graduation Batch</label>
+                  <select value={graduationBatch} onChange={(e) => setGraduationBatch(e.target.value)} className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-sm text-slate-900 dark:text-slate-100">
+                    {["2025", "2026", "2027", "2028", "2029"].map((yr) => (
+                      <option key={yr} value={yr}>{yr} Batch</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">Degree &amp; Branch</label>
+                  <input type="text" value={degreeBranch} onChange={(e) => setDegreeBranch(e.target.value)} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-sm text-slate-900 dark:text-slate-100" placeholder="e.g. B.E. IT/CS" />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">Experience Level</label>
+                  <select value={experienceLevel} onChange={(e) => setExperienceLevel(e.target.value)} className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-sm text-slate-900 dark:text-slate-100">
+                    <option value="Student / Fresher (0-1 yr)">Student / Fresher (0-1 yr)</option>
+                    <option value="Internship Only">Internship Only</option>
+                    <option value="0-2 Years">0-2 Years</option>
+                  </select>
                 </div>
               </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-2">Target Exam &amp; Drive Tracks</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {["GATE", "TCS NQT", "ISRO / DRDO / BARC", "NIC / NIELIT", "Infosys HackWithInfy", "Off-Campus Hackathons"].map((track) => {
+                    const selected = targetExamTracks.includes(track);
+                    return (
+                      <button
+                        type="button"
+                        key={track}
+                        onClick={() =>
+                          setTargetExamTracks((prev) =>
+                            prev.includes(track) ? prev.filter((t) => t !== track) : [...prev, track]
+                          )
+                        }
+                        className={`px-3 py-1 rounded-full text-xs font-semibold border ${
+                          selected
+                            ? "bg-indigo-600 text-white border-indigo-600 shadow-2xs"
+                            : "bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700"
+                        }`}
+                      >
+                        {track}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+
+            {/* Consolidated Role, Location & Compensation Card */}
+            <section className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-xs p-4 sm:p-5">
+              <div className="flex items-center gap-2 mb-4">
+                <Briefcase className="w-4 h-4 text-cyan-500 shrink-0" />
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">Roles, Stack &amp; Constraints</h2>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">Target Titles</label>
+                  <input type="text" value={preferences.roles || ""} onChange={(e) => setPreferences({ ...preferences, roles: e.target.value })} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400" placeholder="e.g. SDE, Data Analyst, AI Intern" />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">Tech Stack / Skills</label>
+                  <input type="text" value={preferences.tech_stack || ""} onChange={(e) => setPreferences({ ...preferences, tech_stack: e.target.value })} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400" placeholder="e.g. React, Python, SQL" />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">Preferred Cities</label>
+                  <input type="text" value={preferences.locations || ""} onChange={(e) => setPreferences({ ...preferences, locations: e.target.value })} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400" placeholder="e.g. Pune, Mumbai, Remote" />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">Work Modes</label>
+                  <input type="text" value={preferences.work_modes || ""} onChange={(e) => setPreferences({ ...preferences, work_modes: e.target.value })} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400" placeholder="e.g. Remote, Hybrid, On-site" />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">Min Salary / Stipend</label>
+                  <input type="text" value={preferences.min_salary || ""} onChange={(e) => setPreferences({ ...preferences, min_salary: e.target.value })} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400" placeholder="e.g. 25k INR/month" />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">Active Commitments</label>
+                  <input type="text" value={preferences.active_commitments || ""} onChange={(e) => setPreferences({ ...preferences, active_commitments: e.target.value })} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400" placeholder="e.g. Full-time Student" />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">Additional Exam Notes</label>
+                  <input type="text" value={preferences.target_exams || ""} onChange={(e) => setPreferences({ ...preferences, target_exams: e.target.value })} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400" placeholder="e.g. GATE 2027 CS, TCS NQT, PSU IT Officer" />
+                </div>
+              </div>
+            </section>
+          </div>
+
+          {/* Right Column (5 cols on desktop): Telegram Alerts, Resume & Active Directive */}
+          <div className="lg:col-span-5 space-y-5">
+            {/* Telegram & Alert Controls */}
+            <section className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-xs p-4 sm:p-5">
+              <div className="flex items-center justify-between gap-2 mb-4">
+                <div className="flex items-center gap-2">
+                  <Bell className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">Telegram Alerts</h2>
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                  @NewCareerAlerts_bot
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">Telegram Chat ID</label>
+                  <input type="text" value={telegramChatId} onChange={(e) => setTelegramChatId(e.target.value)} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-sm text-slate-900 dark:text-slate-100" placeholder="e.g. 1220500210" />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">Min Alert Score</label>
+                  <select value={minAlertScore} onChange={(e) => setMinAlertScore(Number(e.target.value))} className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-sm text-slate-900 dark:text-slate-100">
+                    <option value={50}>50+ (Broad)</option>
+                    <option value={60}>60+ (Recommended)</option>
+                    <option value={75}>75+ (High Match)</option>
+                  </select>
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 cursor-pointer text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300">
+                <input type="checkbox" checked={dailyDigestEnabled} onChange={(e) => setDailyDigestEnabled(e.target.checked)} className="w-4 h-4 rounded text-indigo-600" />
+                Enable Daily Morning Digest (Top 3 matches)
+              </label>
+            </section>
+
+            {/* Resume Upload */}
+            <section className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-xs p-4 sm:p-5">
+              <div className="flex items-center gap-2 mb-1">
+                <FileText className="w-4 h-4 text-indigo-500 shrink-0" />
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">Resume Context</h2>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mb-3.5">Parsed once and injected cleanly into AI match scoring &amp; Prep.</p>
+              
+              <div 
+                className="border-2 border-dashed border-slate-200 dark:border-slate-700 hover:border-indigo-500 dark:hover:border-indigo-500 rounded-xl p-5 flex flex-col items-center justify-center text-center cursor-pointer bg-slate-50 dark:bg-slate-800/40 mb-3.5"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <UploadCloud className="w-8 h-8 text-indigo-500 mb-2" />
+                <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 font-semibold">{uploading ? "Parsing PDF..." : "Click to Upload PDF Resume"}</p>
+                <p className="text-slate-400 dark:text-slate-500 text-[11px] mt-0.5">Instant PyMuPDF extraction</p>
+                <input type="file" accept=".pdf" className="hidden" ref={fileInputRef} onChange={handleFileUpload} />
+              </div>
+
+              {rawResumeText && (
+                <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
+                  <p className="text-[11px] font-semibold text-indigo-500 mb-1.5 uppercase tracking-wider">Extracted Resume Text</p>
+                  <div className="h-28 overflow-y-auto text-[11px] text-slate-600 dark:text-slate-400 font-mono whitespace-pre-wrap pr-2">
+                    {rawResumeText}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Active AI Directive Preview */}
+            {synthesis.directive && (
+              <section className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-xs p-4 sm:p-5">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center gap-2">
+                    <Bot className="w-4 h-4 text-rose-500 shrink-0" />
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Active AI Filter Directive</h2>
+                  </div>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300">Live</span>
+                </div>
+                <div className="h-28 overflow-y-auto text-[11px] text-slate-600 dark:text-slate-400 font-mono whitespace-pre-wrap bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
+                  {synthesis.directive}
+                </div>
+              </section>
             )}
-          </section>
+          </div>
         </div>
 
-        {/* Floating Action Button */}
-        <div className="fixed bottom-0 left-0 right-0 p-4 md:p-6 bg-gradient-to-t from-slate-50 via-slate-50 dark:from-slate-950 dark:via-slate-950 to-transparent flex justify-center z-30 pointer-events-none">
+        {/* Mobile Sticky Action Bar */}
+        <div className="md:hidden fixed bottom-0 left-0 right-0 p-3 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 gap-2 z-30">
           <button
-            onClick={handleGenerateDirective}
-            className="pointer-events-auto flex items-center justify-center gap-2 w-full max-w-sm md:w-auto md:px-8 py-4 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl md:rounded-full font-bold shadow-lg shadow-indigo-600/20 transition-all hover:-translate-y-1"
+            type="button"
+            onClick={handleQuickSave}
+            disabled={isSaving}
+            className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 disabled:opacity-50"
           >
-            <Sparkles className="w-5 h-5" />
-            Generate AI Directive
+            {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+            Save
+          </button>
+          <button
+            type="button"
+            onClick={handleGenerateDirective}
+            className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm"
+          >
+            <Sparkles className="w-4 h-4" />
+            Compile AI
           </button>
         </div>
       </main>
