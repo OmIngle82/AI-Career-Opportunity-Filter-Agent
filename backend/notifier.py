@@ -63,10 +63,12 @@ def _build_telegram_payload(opportunity_dict: dict) -> tuple[str, list, dict | N
     if opp_id:
         telethon_buttons.append([
             Button.inline("⭐ Save", data=f"save:{opp_id}"),
+            Button.inline("✅ Applied", data=f"applied:{opp_id}"),
             Button.inline("🗑️ Dismiss", data=f"dismiss:{opp_id}")
         ])
         http_keyboard.append([
             {"text": "⭐ Save", "callback_data": f"save:{opp_id}"},
+            {"text": "✅ Applied", "callback_data": f"applied:{opp_id}"},
             {"text": "🗑️ Dismiss", "callback_data": f"dismiss:{opp_id}"}
         ])
 

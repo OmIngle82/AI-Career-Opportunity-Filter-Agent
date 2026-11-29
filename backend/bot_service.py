@@ -1,6 +1,7 @@
 import os
-import sys
 import asyncio
+from typing import Optional
+import httpx
 from dotenv import load_dotenv
 from telethon import TelegramClient, events, Button
 from telethon.sessions import MemorySession
@@ -18,68 +19,310 @@ try:
 except (ValueError, TypeError):
     USER_CHAT_ID = RAW_CHAT_ID
 
+
 def get_db():
     supabase_url = os.environ.get("SUPABASE_URL")
     supabase_key = os.environ.get("SUPABASE_KEY")
     return create_client(supabase_url, supabase_key)
 
+
 _bot_client: TelegramClient = None
+
 
 def get_bot_client() -> TelegramClient:
     global _bot_client
     if _bot_client is None:
-        # Use MemorySession so bot_service never hits SQLite database-is-locked across reloads/containers
         _bot_client = TelegramClient(MemorySession(), API_ID, API_HASH)
     return _bot_client
 
+
+def _resolve_user_id_by_chat(db, chat_id) -> Optional[str]:
+    if chat_id is None:
+        return None
+    chat_str = str(chat_id)
+    try:
+        res = db.table('user_profiles').select('user_id').eq('telegram_chat_id', chat_str).limit(1).execute()
+        if res.data:
+            return res.data[0]['user_id']
+        # Fallback for primary env chat_id if profile row hasn't saved telegram_chat_id explicitly
+        if chat_str == str(RAW_CHAT_ID):
+            users = db.table('users').select('id').limit(1).execute()
+            if users.data:
+                return users.data[0]['id']
+    except Exception:
+        pass
+    return None
+
+
+def _build_action_row_spec(opp_id: str, active_action: Optional[str] = None) -> list[dict]:
+    """Returns transport-agnostic button specs for a row of triage buttons."""
+    return [
+        {
+            "text": "✅ Saved" if active_action == "save" else "⭐ Save",
+            "data": f"noop:{opp_id}" if active_action == "save" else f"save:{opp_id}",
+        },
+        {
+            "text": "🎯 Applied" if active_action == "applied" else "✅ Applied",
+            "data": f"noop:{opp_id}" if active_action == "applied" else f"applied:{opp_id}",
+        },
+        {
+            "text": "🗄️ Archived" if active_action == "dismiss" else "🗑️ Dismiss",
+            "data": f"noop:{opp_id}" if active_action == "dismiss" else f"dismiss:{opp_id}",
+        },
+    ]
+
+
+def handle_bot_callback(db, data: str, chat_id=None) -> tuple[str, list[dict] | None]:
+    """
+    Shared callback handler for both Telethon MTProto and FastAPI Webhook.
+    Returns (toast_message, updated_action_row_spec).
+    """
+    if not data or ":" not in data:
+        return "Invalid action", None
+
+    action, opp_id = data.split(":", 1)
+    if action == "noop":
+        return "Already updated!", None
+
+    status_map = {
+        "save": ("SAVED", "Saved to your dashboard ⭐"),
+        "applied": ("APPLIED", "Marked as Applied 🎯"),
+        "dismiss": ("DISMISSED", "Opportunity archived 🗑️"),
+    }
+    if action not in status_map:
+        return "Unknown action", None
+
+    new_status, toast_msg = status_map[action]
+    user_id = _resolve_user_id_by_chat(db, chat_id)
+
+    query = db.table('opportunities').update({'status': new_status}).eq('id', opp_id)
+    if user_id:
+        query = query.eq('user_id', user_id)
+    query.execute()
+
+    return toast_msg, _build_action_row_spec(opp_id, active_action=action)
+
+
+def _format_opp_card_spec(opp: dict, include_exam_dates: bool = False) -> dict:
+    title = opp.get('title', 'Unknown Role')
+    company = opp.get('company', 'Unknown Company')
+    match_score = opp.get('match_score', 0)
+    apply_url = opp.get('apply_url') or opp.get('source_url', '')
+    opp_id = opp.get('id')
+    status = opp.get('status') or 'INBOX'
+
+    lines = [
+        f"💼 **{title}**",
+        f"🏢 {company} | 🎯 Match: **{match_score}/100** | 📌 {status}",
+    ]
+    if opp.get('stipend_or_ctc'):
+        lines.append(f"💰 {opp['stipend_or_ctc']}")
+    if include_exam_dates or opp.get('application_deadline') or opp.get('exam_date'):
+        if opp.get('application_deadline'):
+            lines.append(f"⏳ Last Date: **{str(opp['application_deadline'])[:10]}**")
+        if opp.get('exam_date'):
+            lines.append(f"📅 Exam Date: **{str(opp['exam_date'])[:10]}**")
+
+    url_row = [{"text": "👉 Apply Now", "url": apply_url}] if apply_url and apply_url.startswith(('http://', 'https://')) else None
+    action_row = _build_action_row_spec(opp_id) if opp_id else None
+    return {"text": "\n".join(lines), "url_row": url_row, "action_row": action_row}
+
+
+def handle_bot_command(db, text: str, chat_id) -> list[dict]:
+    """
+    Shared command handler for /start, /help, /status, /recent, /exams, /search <keyword>.
+    Returns a list of message specs: {"text": str, "url_row": list|None, "action_row": list|None}.
+    """
+    cmd_text = (text or "").strip()
+    lower = cmd_text.lower()
+    user_id = _resolve_user_id_by_chat(db, chat_id)
+
+    if lower.startswith('/start'):
+        return [{
+            "text": (
+                "👋 **Welcome to your AI Career Opportunity Bot!**\n\n"
+                "I monitor tech boards, Telegram channels, and official Exam portals, scoring roles against your profile.\n\n"
+                "**Available Commands:**\n"
+                "• `/search <keyword>` — Search your Inbox & Saved jobs (e.g. `/search python`)\n"
+                "• `/recent` — Fetch top 3 latest high-match opportunities\n"
+                "• `/exams` — View upcoming tracked exams & deadlines (GATE, TCS NQT, PSU)\n"
+                "• `/status` — View your live ATS pipeline summary\n"
+                "• `/help` — How to use this bot"
+            ),
+            "url_row": None,
+            "action_row": None,
+        }]
+
+    if lower.startswith('/help'):
+        return [{
+            "text": (
+                "💡 **How to use AI Career Filter Bot:**\n\n"
+                "1. **Real-Time Alerts:** Receive every opportunity scoring above your threshold.\n"
+                "2. **Interactive Triage:** Tap **⭐ Save**, **✅ Applied**, or **🗑️ Dismiss** right here.\n"
+                "3. **Search Anytime:** Run `/search gate` or `/search intern` to pull matching leads.\n"
+                "4. **Dashboard Sync:** All actions sync immediately with your web dashboard!"
+            ),
+            "url_row": None,
+            "action_row": None,
+        }]
+
+    if lower.startswith('/status'):
+        q = db.table('opportunities').select('status')
+        if user_id:
+            q = q.eq('user_id', user_id)
+        all_ops = q.execute().data or []
+        total = len(all_ops)
+        inbox = sum(1 for o in all_ops if (o.get('status') or 'INBOX') == 'INBOX')
+        saved = sum(1 for o in all_ops if o.get('status') == 'SAVED')
+        applied = sum(1 for o in all_ops if o.get('status') == 'APPLIED')
+        dismissed = sum(1 for o in all_ops if o.get('status') == 'DISMISSED')
+        return [{
+            "text": (
+                "📊 **Your Career Pipeline Status:**\n\n"
+                f"📥 **Inbox:** {inbox} new leads\n"
+                f"⭐ **Saved:** {saved} opportunities\n"
+                f"🎯 **Applied:** {applied} submissions\n"
+                f"🗄️ **Archived:** {dismissed} leads\n"
+                f"📈 **Total Tracked:** {total} opportunities"
+            ),
+            "url_row": None,
+            "action_row": None,
+        }]
+
+    if lower.startswith('/recent'):
+        q = db.table('opportunities').select('*').order('created_at', desc=True).limit(20)
+        if user_id:
+            q = q.eq('user_id', user_id)
+        items = [o for o in (q.execute().data or []) if o.get('status') != 'DISMISSED']
+        top_items = sorted(items, key=lambda x: x.get('match_score', 0), reverse=True)[:3]
+        if not top_items:
+            return [{"text": "No recent opportunities found in your inbox.", "url_row": None, "action_row": None}]
+        msgs = [{"text": f"🔍 **Top {len(top_items)} Recent Opportunities:**", "url_row": None, "action_row": None}]
+        for opp in top_items:
+            msgs.append(_format_opp_card_spec(opp))
+        return msgs
+
+    if lower.startswith('/exams'):
+        q = db.table('opportunities').select('*').eq('category', 'Exam').order('created_at', desc=True).limit(15)
+        if user_id:
+            q = q.eq('user_id', user_id)
+        items = [o for o in (q.execute().data or []) if o.get('status') != 'DISMISSED']
+        if not items:
+            return [{"text": "No active Exam notifications found right now. Exam Radar runs automatically!", "url_row": None, "action_row": None}]
+        items.sort(key=lambda x: (x.get('application_deadline') is None, x.get('application_deadline') or ''))
+        top_exams = items[:5]
+        msgs = [{"text": f"🎓 **Upcoming Tracked Exams & Drives ({len(top_exams)}):**", "url_row": None, "action_row": None}]
+        for opp in top_exams:
+            msgs.append(_format_opp_card_spec(opp, include_exam_dates=True))
+        return msgs
+
+    if lower.startswith('/search'):
+        parts = cmd_text.split(None, 1)
+        keyword = parts[1].strip().lower() if len(parts) > 1 else ""
+        if not keyword:
+            return [{"text": "Usage: `/search <keyword>` (e.g. `/search python` or `/search gate`)", "url_row": None, "action_row": None}]
+
+        q = db.table('opportunities').select('*').in_('status', ['INBOX', 'SAVED']).order('match_score', desc=True).limit(200)
+        if user_id:
+            q = q.eq('user_id', user_id)
+        rows = q.execute().data or []
+
+        matches = []
+        for opp in rows:
+            title = (opp.get('title') or '').lower()
+            company = (opp.get('company') or '').lower()
+            tags_str = " ".join(str(t).lower() for t in (opp.get('tags') or []))
+            if keyword in title or keyword in company or keyword in tags_str:
+                matches.append(opp)
+                if len(matches) >= 5:
+                    break
+
+        if not matches:
+            return [{"text": f"No `INBOX` or `SAVED` opportunities matching **{keyword}**.", "url_row": None, "action_row": None}]
+
+        msgs = [{"text": f"🔎 **Top {len(matches)} Matches for \"{keyword}\":**", "url_row": None, "action_row": None}]
+        for opp in matches:
+            msgs.append(_format_opp_card_spec(opp))
+        return msgs
+
+    return []
+
+
+def _to_telethon_buttons(spec: dict):
+    rows = []
+    if spec.get("url_row"):
+        rows.append([Button.url(b["text"], b["url"]) for b in spec["url_row"]])
+    if spec.get("action_row"):
+        rows.append([Button.inline(b["text"], data=b["data"]) for b in spec["action_row"]])
+    return rows or None
+
+
+def _to_http_markup(spec: dict, existing_keyboard: list | None = None) -> dict | None:
+    rows = []
+    if spec.get("url_row"):
+        rows.append([{"text": b["text"], "url": b["url"]} for b in spec["url_row"]])
+    elif existing_keyboard and len(existing_keyboard) > 1:
+        rows.append(existing_keyboard[0])
+    if spec.get("action_row"):
+        rows.append([{"text": b["text"], "callback_data": b["data"]} for b in spec["action_row"]])
+    return {"inline_keyboard": rows} if rows else None
+
+
+async def process_telegram_webhook_update(update: dict):
+    """Processes incoming Telegram Bot API Webhook updates asynchronously (zero MTProto contention)."""
+    if not BOT_TOKEN:
+        return
+
+    db = get_db()
+    api_base = f"https://api.telegram.org/bot{BOT_TOKEN}"
+
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        cb = update.get("callback_query")
+        if cb:
+            cb_id = cb.get("id")
+            data = cb.get("data", "")
+            msg = cb.get("message") or {}
+            chat_id = (msg.get("chat") or {}).get("id") or (cb.get("from") or {}).get("id")
+            message_id = msg.get("message_id")
+            existing_kb = (msg.get("reply_markup") or {}).get("inline_keyboard")
+
+            toast_msg, action_row = await asyncio.to_thread(handle_bot_callback, db, data, chat_id)
+            if cb_id:
+                await client.post(f"{api_base}/answerCallbackQuery", json={"callback_query_id": cb_id, "text": toast_msg})
+            if action_row and chat_id and message_id:
+                markup = _to_http_markup({"action_row": action_row}, existing_keyboard=existing_kb)
+                await client.post(
+                    f"{api_base}/editMessageReplyMarkup",
+                    json={"chat_id": chat_id, "message_id": message_id, "reply_markup": markup},
+                )
+            return
+
+        message = update.get("message") or {}
+        text = message.get("text") or ""
+        chat_id = (message.get("chat") or {}).get("id")
+        if not text or not chat_id:
+            return
+
+        replies = await asyncio.to_thread(handle_bot_command, db, text, chat_id)
+        for spec in replies:
+            payload = {
+                "chat_id": chat_id,
+                "text": spec["text"].replace("**", ""),
+                "disable_web_page_preview": True,
+            }
+            markup = _to_http_markup(spec)
+            if markup:
+                payload["reply_markup"] = markup
+            await client.post(f"{api_base}/sendMessage", json=payload)
+
+
 async def send_bot_alert_message(opportunity_dict: dict):
-    client = get_bot_client()
-    if not client.is_connected():
-        await client.start(bot_token=BOT_TOKEN)
+    from notifier import async_send_telegram_bot_alert
+    return await async_send_telegram_bot_alert(opportunity_dict)
 
-    title = opportunity_dict.get('title', 'Unknown Role')
-    company = opportunity_dict.get('company', 'Unknown Company')
-    category = opportunity_dict.get('category', 'Job')
-    match_score = opportunity_dict.get('match_score', 0)
-    source_name = opportunity_dict.get('source_name', 'Telegram')
-    apply_url = opportunity_dict.get('apply_url') or opportunity_dict.get('source_url', '')
-    opp_id = opportunity_dict.get('id')
-
-    pros_list = opportunity_dict.get('pros', [])
-    match_rationale = "\n".join(f"• {p}" for p in pros_list[:2]) if pros_list else "Strong profile alignment!"
-
-    text = (
-        f"🚀 **New High-Match Opportunity!**\n\n"
-        f"💼 **Role:** {title}\n"
-        f"🏢 **Company:** {company}\n"
-        f"🏷️ **Category:** {category}\n"
-        f"🎯 **Match Score:** {match_score}/100\n"
-        f"📡 **Source:** {source_name}\n\n"
-        f"💡 **Why it fits:**\n"
-        f"{match_rationale}\n"
-    )
-
-    buttons = []
-    if apply_url and (apply_url.startswith("http://") or apply_url.startswith("https://")):
-        buttons.append([Button.url("👉 Apply Now", apply_url)])
-
-    if opp_id:
-        buttons.append([
-            Button.inline("⭐ Save", data=f"save:{opp_id}"),
-            Button.inline("🗑️ Dismiss", data=f"dismiss:{opp_id}")
-        ])
-
-    btn_arg = buttons if buttons else None
-    msg = await client.send_message(USER_CHAT_ID, text, buttons=btn_arg, parse_mode="md")
-    print(f"[Telegram Bot] Interactive notification sent! Message ID: {msg.id}")
-    return msg.id
 
 async def start_bot_service():
-    """
-    Long-running background service that powers 2-way interactivity for the Telegram Bot:
-    - Handles inline callback buttons (Save / Dismiss)
-    - Responds to /start, /status, /recent commands
-    """
+    """Long-running MTProto bot listener for local environments where api.telegram.org is ISP-blocked."""
     if not BOT_TOKEN or not API_ID or not API_HASH:
         print("[Telegram Bot] Bot credentials missing in .env. Service disabled.")
         return
@@ -96,190 +339,42 @@ async def start_bot_service():
                 data_bytes = event.data
                 data = data_bytes.decode('utf-8') if isinstance(data_bytes, bytes) else str(data_bytes)
                 db = get_db()
+                toast_msg, action_row = await asyncio.to_thread(handle_bot_callback, db, data, event.chat_id)
+                await event.answer(toast_msg, alert=False)
 
-                if data.startswith("save:"):
-                    opp_id = data.split("save:", 1)[1]
-                    db.table('opportunities').update({'status': 'SAVED'}).eq('id', opp_id).execute()
-                    await event.answer("Saved to your dashboard ⭐", alert=False)
-                    
-                    # Update buttons to reflect action
+                if action_row:
                     new_buttons = []
-                    # Keep original apply url button if present
-                    if event.message.buttons and len(event.message.buttons) > 1:
-                        top_row = event.message.buttons[0]
-                        new_buttons.append(top_row)
-                    new_buttons.append([
-                        Button.inline("✅ Saved", data=f"noop:{opp_id}"),
-                        Button.inline("🗑️ Dismiss", data=f"dismiss:{opp_id}")
-                    ])
+                    if event.message and event.message.buttons and len(event.message.buttons) > 1:
+                        new_buttons.append(event.message.buttons[0])
+                    new_buttons.append([Button.inline(b["text"], data=b["data"]) for b in action_row])
                     try:
                         await event.edit(buttons=new_buttons)
                     except Exception:
                         pass
-
-                elif data.startswith("dismiss:"):
-                    opp_id = data.split("dismiss:", 1)[1]
-                    db.table('opportunities').update({'status': 'DISMISSED'}).eq('id', opp_id).execute()
-                    await event.answer("Opportunity archived 🗑️", alert=False)
-
-                    new_buttons = []
-                    if event.message.buttons and len(event.message.buttons) > 1:
-                        top_row = event.message.buttons[0]
-                        new_buttons.append(top_row)
-                    new_buttons.append([
-                        Button.inline("⭐ Restore", data=f"save:{opp_id}"),
-                        Button.inline("🗄️ Archived", data=f"noop:{opp_id}")
-                    ])
-                    try:
-                        await event.edit(buttons=new_buttons)
-                    except Exception:
-                        pass
-
-                elif data.startswith("noop:"):
-                    await event.answer("Already updated!", alert=False)
-
             except Exception as e:
                 print(f"[Telegram Bot Callback Error] {e}")
                 await event.answer("Failed to update status", alert=True)
 
-        @client.on(events.NewMessage(pattern=r'^/start$'))
-        async def on_start(event):
-            welcome_text = (
-                "👋 **Welcome to your AI Career Opportunity Bot!**\n\n"
-                "I actively monitor tech communities and career boards, scoring roles with Gemini against your resume and profile.\n\n"
-                "**Available Commands:**\n"
-                "• `/recent` — Fetch top 3 latest high-match opportunities\n"
-                "• `/exams` — View upcoming tracked exams & deadlines (GATE, TCS NQT, PSU)\n"
-                "• `/status` — View your live ATS pipeline summary\n"
-                "• `/help` — How to use this bot"
-            )
-            await event.respond(welcome_text, parse_mode="md")
-
-        @client.on(events.NewMessage(pattern=r'^/help$'))
-        async def on_help(event):
-            help_text = (
-                "💡 **How to use AI Career Filter Bot:**\n\n"
-                "1. **Real-Time Alerts:** When high-match jobs (score ≥ 75) are found, you'll get instant alerts here.\n"
-                "2. **Interactive Triage:** Tap **⭐ Save** to bookmark an opportunity for later, or **🗑️ Dismiss** to archive it.\n"
-                "3. **Sync with Dashboard:** All actions you take here immediately sync to your web dashboard!\n"
-                "4. **Commands:** Run `/recent` to inspect your latest leads or `/status` for pipeline statistics."
-            )
-            await event.respond(help_text, parse_mode="md")
-
-        @client.on(events.NewMessage(pattern=r'^/status$'))
-        async def on_status(event):
+        @client.on(events.NewMessage(pattern=r'^/(start|help|status|recent|exams|search)\b'))
+        async def on_command(event):
             try:
                 db = get_db()
-                res = db.table('opportunities').select('status').execute()
-                all_ops = res.data or []
-                
-                total = len(all_ops)
-                inbox = sum(1 for o in all_ops if (o.get('status') or 'INBOX') == 'INBOX')
-                saved = sum(1 for o in all_ops if o.get('status') == 'SAVED')
-                applied = sum(1 for o in all_ops if o.get('status') == 'APPLIED')
-                dismissed = sum(1 for o in all_ops if o.get('status') == 'DISMISSED')
-
-                status_text = (
-                    "📊 **Your Career Pipeline Status:**\n\n"
-                    f"📥 **Inbox:** {inbox} new leads\n"
-                    f"⭐ **Saved:** {saved} opportunities\n"
-                    f"🎯 **Applied:** {applied} submissions\n"
-                    f"🗄️ **Archived:** {dismissed} leads\n"
-                    f"📈 **Total Tracked:** {total} opportunities\n\n"
-                    f"💡 *Tip: Open your dashboard to generate custom AI cold outreach pitches!*"
-                )
-                await event.respond(status_text, parse_mode="md")
-            except Exception as e:
-                await event.respond(f"⚠️ Failed to retrieve pipeline status: {e}")
-
-        @client.on(events.NewMessage(pattern=r'^/recent$'))
-        async def on_recent(event):
-            try:
-                db = get_db()
-                res = db.table('opportunities').select('*').order('created_at', desc=True).limit(20).execute()
-                items = res.data or []
-                
-                # Filter top 3 non-dismissed items with highest match scores
-                active_items = [o for o in items if o.get('status') != 'DISMISSED']
-                top_items = sorted(active_items, key=lambda x: x.get('match_score', 0), reverse=True)[:3]
-
-                if not top_items:
-                    await event.respond("No recent opportunities found in your inbox.")
-                    return
-
-                await event.respond(f"🔍 **Top {len(top_items)} Recent Opportunities:**\n")
-                for opp in top_items:
-                    title = opp.get('title', 'Unknown Role')
-                    company = opp.get('company', 'Unknown Company')
-                    match_score = opp.get('match_score', 0)
-                    apply_url = opp.get('apply_url') or opp.get('source_url', '')
-                    opp_id = opp.get('id')
-
-                    buttons = []
-                    if apply_url and (apply_url.startswith("http://") or apply_url.startswith("https://")):
-                        buttons.append([Button.url("👉 Apply Now", apply_url)])
-                    if opp_id:
-                        buttons.append([
-                            Button.inline("⭐ Save", data=f"save:{opp_id}"),
-                            Button.inline("🗑️ Dismiss", data=f"dismiss:{opp_id}")
-                        ])
-
-                    card_text = (
-                        f"💼 **{title}**\n"
-                        f"🏢 {company} | 🎯 Match: **{match_score}/100**\n"
+                replies = await asyncio.to_thread(handle_bot_command, db, event.raw_text, event.chat_id)
+                for spec in replies:
+                    await client.send_message(
+                        event.chat_id,
+                        spec["text"],
+                        buttons=_to_telethon_buttons(spec),
+                        parse_mode="md",
                     )
-                    await client.send_message(event.chat_id, card_text, buttons=buttons or None, parse_mode="md")
-
             except Exception as e:
-                await event.respond(f"⚠️ Failed to fetch recent opportunities: {e}")
-
-        @client.on(events.NewMessage(pattern=r'^/exams$'))
-        async def on_exams(event):
-            try:
-                db = get_db()
-                res = db.table('opportunities').select('*').eq('category', 'Exam').order('created_at', desc=True).limit(15).execute()
-                items = [o for o in (res.data or []) if o.get('status') != 'DISMISSED']
-
-                if not items:
-                    await event.respond("No active Exam notifications found right now. Exam Radar runs automatically!")
-                    return
-
-                # Sort by application_deadline ascending when present, else newest first
-                items.sort(key=lambda x: (x.get('application_deadline') is None, x.get('application_deadline') or ''))
-                top_exams = items[:5]
-                await event.respond(f"🎓 **Upcoming Tracked Exams & Drives ({len(top_exams)}):**\n")
-
-                for opp in top_exams:
-                    title = opp.get('title', 'Exam Notification')
-                    company = opp.get('company', 'Official Portal')
-                    deadline = str(opp.get('application_deadline') or '')[:10]
-                    exam_dt = str(opp.get('exam_date') or '')[:10]
-                    apply_url = opp.get('apply_url') or opp.get('source_url', '')
-                    opp_id = opp.get('id')
-
-                    buttons = []
-                    if apply_url and apply_url.startswith(('http://', 'https://')):
-                        buttons.append([Button.url("👉 Official Portal", apply_url)])
-                    if opp_id:
-                        buttons.append([
-                            Button.inline("⭐ Save", data=f"save:{opp_id}"),
-                            Button.inline("🗑️ Dismiss", data=f"dismiss:{opp_id}")
-                        ])
-
-                    lines = [f"📝 **{title}**", f"🏛️ {company} | 🎯 Match: **{opp.get('match_score', 0)}/100**"]
-                    if deadline:
-                        lines.append(f"⏳ Last Date: **{deadline}**")
-                    if exam_dt:
-                        lines.append(f"📅 Exam Date: **{exam_dt}**")
-
-                    await client.send_message(event.chat_id, "\n".join(lines), buttons=buttons or None, parse_mode="md")
-            except Exception as e:
-                await event.respond(f"⚠️ Failed to fetch exams: {e}")
+                await event.respond(f"⚠️ Command failed: {e}")
 
         await client.run_until_disconnected()
     except Exception as e:
         print(f"[Telegram Bot Service Error] {e}")
         await asyncio.sleep(5)
+
 
 if __name__ == "__main__":
     asyncio.run(start_bot_service())

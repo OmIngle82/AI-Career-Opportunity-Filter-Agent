@@ -1,7 +1,7 @@
 from dotenv import load_dotenv
 load_dotenv()
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, UploadFile, File
+from fastapi import FastAPI, HTTPException, BackgroundTasks, UploadFile, File, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List
@@ -300,9 +300,22 @@ async def lifespan(app: FastAPI):
     else:
         print("WARNING: Telegram ingestion disabled. Run 'loginScript.py' to authenticate or set TELEGRAM_SESSION_STRING.")
         
-    # Start Telegram Interactive Bot Service (2-way commands & button callbacks)
+    # Register Telegram Bot API Webhook on Render/cloud, or run MTProto listener locally
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
-    if bot_token:
+    render_url = os.getenv("RENDER_EXTERNAL_URL")
+    if bot_token and render_url:
+        webhook_url = f"{render_url.rstrip('/')}/telegram/webhook"
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=4.0) as client:
+                r = await client.post(
+                    f"https://api.telegram.org/bot{bot_token}/setWebhook",
+                    json={"url": webhook_url},
+                )
+                print(f"[Telegram Webhook] setWebhook -> {webhook_url} (HTTP {r.status_code})")
+        except Exception as e:
+            print(f"[Telegram Webhook Warning] Could not register webhook: {e}")
+    elif bot_token:
         try:
             from bot_service import start_bot_service
             asyncio.create_task(start_bot_service())
@@ -345,6 +358,17 @@ def root():
         "message": "AI Career Opportunity Filter API is running.",
         "docs_url": "/docs"
     }
+
+@app.post("/telegram/webhook")
+async def telegram_webhook(request: Request, background_tasks: BackgroundTasks):
+    """Receives Telegram Bot API updates (commands & inline button callbacks) asynchronously."""
+    try:
+        update = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+    from bot_service import process_telegram_webhook_update
+    background_tasks.add_task(process_telegram_webhook_update, update)
+    return {"ok": True}
 
 def get_db() -> Client:
     raw_url = os.getenv("SUPABASE_URL", "")
