@@ -231,14 +231,15 @@ def handle_bot_command(db, text: str, chat_id) -> list[dict]:
         }]
 
     if lower.startswith('/recent'):
-        q = db.table('opportunities').select('*').order('created_at', desc=True).limit(20)
+        q = db.table('opportunities').select('*').order('created_at', desc=True).limit(30)
         if user_id:
             q = q.eq('user_id', user_id)
         items = [o for o in (q.execute().data or []) if o.get('status') != 'DISMISSED']
-        top_items = sorted(items, key=lambda x: x.get('match_score', 0), reverse=True)[:3]
+        high_match_latest = [o for o in items if (o.get('match_score') or 0) >= 60]
+        top_items = (high_match_latest if len(high_match_latest) >= 3 else items)[:3]
         if not top_items:
             return [{"text": "No recent opportunities found in your inbox.", "url_row": None, "action_row": None}]
-        msgs = [{"text": f"🔍 **Top {len(top_items)} Recent Opportunities:**", "url_row": None, "action_row": None}]
+        msgs = [{"text": f"🔍 **Latest {len(top_items)} Opportunities:**", "url_row": None, "action_row": None}]
         for opp in top_items:
             msgs.append(_format_opp_card_spec(opp))
         return msgs
@@ -430,9 +431,66 @@ async def send_bot_alert_message(opportunity_dict: dict):
     return await async_send_telegram_bot_alert(opportunity_dict)
 
 
+async def _run_bot_api_polling() -> bool:
+    """
+    Runs Bot API getUpdates long-polling when api.telegram.org is reachable and no webhook is set.
+    Returns False if api.telegram.org is unreachable or a webhook is active (caller can fall back).
+    """
+    if not BOT_TOKEN:
+        return False
+    api_base = f"https://api.telegram.org/bot{BOT_TOKEN}"
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as probe:
+            info = await probe.get(f"{api_base}/getWebhookInfo")
+            if info.status_code != 200:
+                return False
+            wh_url = (info.json().get("result") or {}).get("url") or ""
+            if wh_url:
+                print(f"[Telegram Bot] Webhook active ({wh_url}); skipping local getUpdates polling.")
+                return True
+    except Exception as e:
+        print(f"[Telegram Bot] Bot API unreachable ({e}); falling back to Telethon MTProto.")
+        return False
+
+    print("[Telegram Bot] Starting live Bot API getUpdates long-polling...")
+    offset = 0
+    async with httpx.AsyncClient(timeout=35.0) as client:
+        while True:
+            try:
+                resp = await client.get(
+                    f"{api_base}/getUpdates",
+                    params={"offset": offset, "timeout": 25},
+                )
+                if resp.status_code == 409:
+                    print("[Telegram Bot] getUpdates conflict (webhook or another poller active). Stopping poller.")
+                    return True
+                if resp.status_code != 200:
+                    await asyncio.sleep(3)
+                    continue
+                data = resp.json()
+                for update in data.get("result") or []:
+                    offset = max(offset, int(update.get("update_id", 0)) + 1)
+                    try:
+                        await process_telegram_webhook_update(update)
+                    except Exception as ue:
+                        print(f"[Telegram Bot Update Error] {ue}")
+            except httpx.TimeoutException:
+                continue
+            except Exception as e:
+                print(f"[Telegram Bot Polling Error] {e}")
+                await asyncio.sleep(3)
+
+
 async def start_bot_service():
-    """Long-running MTProto bot listener for local environments where api.telegram.org is ISP-blocked."""
-    if not BOT_TOKEN or not API_ID or not API_HASH:
+    """Starts Bot API getUpdates polling (preferred) or falls back to Telethon MTProto."""
+    if not BOT_TOKEN:
+        print("[Telegram Bot] TELEGRAM_BOT_TOKEN missing in .env. Service disabled.")
+        return
+
+    if await _run_bot_api_polling():
+        return
+
+    if not API_ID or not API_HASH:
         print("[Telegram Bot] Bot credentials missing in .env. Service disabled.")
         return
 

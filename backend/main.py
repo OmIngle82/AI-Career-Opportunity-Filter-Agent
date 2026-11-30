@@ -350,11 +350,24 @@ def check_scheduler_state(trigger_tasks=True, background_tasks: BackgroundTasks 
                     background_tasks.add_task(run_morning_digest_sweep)
 
         # Always run lightweight outbox retry, 48h deadline, 7d follow-up & 24h event reminder checks
-        if trigger_tasks and background_tasks:
-            background_tasks.add_task(run_telegram_outbox_retry_sweep)
-            background_tasks.add_task(run_deadline_reminder_sweep)
-            background_tasks.add_task(run_followup_nudge_sweep)
-            background_tasks.add_task(run_event_reminder_sweep)
+        if trigger_tasks:
+            sweep_fns = (
+                run_telegram_outbox_retry_sweep,
+                run_deadline_reminder_sweep,
+                run_followup_nudge_sweep,
+                run_event_reminder_sweep,
+            )
+            if background_tasks:
+                for fn in sweep_fns:
+                    background_tasks.add_task(fn)
+            else:
+                try:
+                    loop = asyncio.get_running_loop()
+                    for fn in sweep_fns:
+                        loop.create_task(asyncio.to_thread(fn))
+                except RuntimeError:
+                    for fn in sweep_fns:
+                        fn()
                     
         return {"needs_sync": needs_sync, "needs_crawl": needs_crawl, "needs_exam_radar": needs_exam_radar, "state": state}
     except Exception as e:
