@@ -13,7 +13,7 @@ from supabase import create_client
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from services import extract_and_evaluate_opportunities, is_fuzzy_duplicate, is_expired_deadline, matches_muted_keywords
+from services import extract_and_evaluate_opportunities, is_fuzzy_duplicate, is_expired_deadline, matches_muted_keywords, normalize_canonical_url
 from notifier import notify_new_opportunity_sync
 from link_resolver import resolve_opportunity_url
 
@@ -185,7 +185,7 @@ def process_telegram_message(message_text, link_dict, source_name, source_identi
                 is_official = bool(eval_job.is_official_source)
                 if eval_job.apply_url:
                     resolved_url, detected_official = resolve_opportunity_url(eval_job.apply_url)
-                    eval_job.apply_url = resolved_url
+                    eval_job.apply_url = normalize_canonical_url(resolved_url)
                     is_official = is_official or detected_official
 
                 if eval_job.tags is None:

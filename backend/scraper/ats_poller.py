@@ -17,6 +17,7 @@ from services import (
     is_fuzzy_duplicate,
     is_expired_deadline,
     matches_muted_keywords,
+    normalize_canonical_url,
     record_source_success,
     record_source_failure,
 )
@@ -478,7 +479,7 @@ async def poll_ats_sources_for_user(db, user_id: str, profile: dict, schedule: l
         return 0
 
     existing_res = db.table('opportunities').select('apply_url').eq('user_id', user_id).execute()
-    seen_urls = {r['apply_url'] for r in (existing_res.data or []) if r.get('apply_url')}
+    seen_urls = {normalize_canonical_url(r['apply_url']) for r in (existing_res.data or []) if r.get('apply_url')}
     queries = _build_workday_queries(profile)
     inserted_count = 0
 
@@ -540,7 +541,7 @@ async def poll_ats_sources_for_user(db, user_id: str, profile: dict, schedule: l
                     continue
 
                 for eval_job in evaluated:
-                    apply_url = eval_job.apply_url or job['url']
+                    apply_url = normalize_canonical_url(eval_job.apply_url or job['url'])
                     if apply_url in seen_urls:
                         continue
 

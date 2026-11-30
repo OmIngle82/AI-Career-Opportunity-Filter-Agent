@@ -18,6 +18,7 @@ from services import (
     refine_directive,
     generate_cold_outreach,
     generate_prep_analysis,
+    generate_tailored_bullets,
     is_expired_deadline,
     capture_manual_opportunity,
 )
@@ -861,6 +862,34 @@ def generate_prep_endpoint(
         return {"prep": prep, "cached": False}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to generate prep analysis: {str(e)}")
+
+@app.post("/opportunities/{opportunity_id}/tailor-bullets")
+def tailor_bullets_endpoint(
+    opportunity_id: str,
+    input_data: PrepRequest = Body(default_factory=PrepRequest),
+    current_user_id: str = Depends(get_current_user),
+):
+    """Generates and caches 2 ATS-friendly tailored resume bullets inside prep_analysis.tailored_bullets."""
+    supabase = get_db()
+    opp_res = supabase.table('opportunities').select('*').eq('id', opportunity_id).eq('user_id', current_user_id).execute()
+    if not opp_res.data:
+        raise HTTPException(status_code=404, detail="Opportunity not found")
+    opportunity = opp_res.data[0]
+
+    prep_data = dict(opportunity.get('prep_analysis') or {})
+    if not input_data.force_refresh and prep_data.get('tailored_bullets'):
+        return {"bullets": prep_data['tailored_bullets'], "cached": True}
+
+    prof_res = supabase.table('user_profiles').select('*').eq('user_id', current_user_id).execute()
+    profile = prof_res.data[0] if prof_res.data else {}
+
+    try:
+        bullets = generate_tailored_bullets(opportunity, profile)
+        prep_data['tailored_bullets'] = bullets
+        supabase.table('opportunities').update({'prep_analysis': prep_data}).eq('id', opportunity_id).eq('user_id', current_user_id).execute()
+        return {"bullets": bullets, "cached": False}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to tailor resume bullets: {str(e)}")
 
 class ManualOpportunityInput(BaseModel):
     url: Optional[str] = None

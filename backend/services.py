@@ -3,11 +3,13 @@ import re
 import json
 import html
 import hashlib
+from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 import httpx
 from datetime import datetime, timezone
 from typing import Optional
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.prompts import PromptTemplate
+from pydantic import BaseModel, Field
 from models import OpportunityEvaluation, ProfileSynthesis, OpportunityEvaluations, PrepAnalysis
 from tenacity import retry, stop_after_attempt, wait_fixed, retry_if_exception
 from google.api_core.exceptions import ResourceExhausted, ServiceUnavailable
@@ -154,12 +156,45 @@ def normalize_company_title(text: str) -> str:
     return " ".join(cleaned.split())
 
 
+_TRACKING_PARAM_EXACT = {"ref", "fbclid", "gclid", "source", "trk", "gh_src", "lever-source"}
+
+
+def normalize_canonical_url(url: Optional[str]) -> str:
+    """Lowercases scheme/host, strips tracking query params and trailing slashes."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    if not parsed.scheme or not parsed.netloc:
+        return raw.rstrip("/")
+
+    filtered_qs = [
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+        if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_PARAM_EXACT
+    ]
+    clean_path = parsed.path.rstrip("/")
+    return urlunparse((
+        parsed.scheme.lower(),
+        parsed.netloc.lower(),
+        clean_path,
+        parsed.params,
+        urlencode(filtered_qs, doseq=True),
+        "",
+    ))
+
+
 def is_fuzzy_duplicate(db, user_id: str, title: str, company: str, apply_url: Optional[str] = None) -> bool:
-    """Checks exact apply_url, exact (title, company), and normalized fuzzy (title, company)."""
+    """Checks exact/canonical apply_url, exact (title, company), and normalized fuzzy (title, company)."""
     if apply_url:
-        existing_url = db.table('opportunities').select('id').eq('user_id', user_id).eq('apply_url', apply_url).execute()
+        norm_url = normalize_canonical_url(apply_url)
+        existing_url = db.table('opportunities').select('id').eq('user_id', user_id).eq('apply_url', norm_url).execute()
         if existing_url.data:
             return True
+        if norm_url != apply_url:
+            existing_raw = db.table('opportunities').select('id').eq('user_id', user_id).eq('apply_url', apply_url).execute()
+            if existing_raw.data:
+                return True
 
     existing_tc = db.table('opportunities').select('id').eq('user_id', user_id).eq('title', title).eq('company', company).execute()
     if existing_tc.data:
@@ -270,18 +305,50 @@ def apply_student_eligibility_and_scam_guards(
 
     return eval_job
 
-def matches_muted_keywords(profile: dict, *texts: str) -> Optional[str]:
-    """Returns the first muted_keyword matched (case-insensitive substring), or None."""
-    muted = profile.get("muted_keywords") or []
+def matches_muted_keywords(
+    profile_or_text,
+    *args,
+    company: str = "",
+    muted_keywords: Optional[list] = None,
+) -> Optional[str]:
+    """
+    Matches dealbreaker keywords with word-boundary regex (`\\b...\\b`) and `company:<name>` prefix.
+    Supports both:
+      - matches_muted_keywords(profile_dict, *texts)
+      - matches_muted_keywords(text, title, company, muted_keywords)
+    """
+    if isinstance(profile_or_text, dict):
+        muted = profile_or_text.get("muted_keywords") or []
+        text_parts = [str(t) for t in args if t]
+        company_str = str(company or "")
+    else:
+        text_parts = [str(profile_or_text or "")]
+        title_arg = str(args[0]) if len(args) > 0 and args[0] else ""
+        company_arg = str(args[1]) if len(args) > 1 and args[1] else ""
+        kw_arg = args[2] if len(args) > 2 else muted_keywords
+        muted = kw_arg or []
+        if title_arg:
+            text_parts.append(title_arg)
+        company_str = company_arg or str(company or "")
+        if company_str:
+            text_parts.append(company_str)
+
     if not muted:
         return None
-    haystack = " ".join(str(t) for t in texts if t).lower()
-    if not haystack:
-        return None
+    haystack = " ".join(text_parts).lower()
+    company_lower = company_str.lower()
+
     for kw in muted:
         k = str(kw or "").strip().lower()
-        if k and k in haystack:
-            return k
+        if not k:
+            continue
+        if k.startswith("company:"):
+            target = k[len("company:"):].strip()
+            if target and company_lower and re.search(rf"\b{re.escape(target)}\b", company_lower):
+                return k
+        else:
+            if haystack and re.search(rf"\b{re.escape(k)}\b", haystack):
+                return k
     return None
 
 # Removed retry decorator to manually manage rate limit rotation
@@ -738,3 +805,44 @@ def record_source_failure(db, source: dict, err_msg: str) -> int:
     except Exception as e:
         print(f"[Source Health Warning] Could not record failure for {source_id}: {e}")
     return failures
+
+
+class TailoredBullets(BaseModel):
+    bullets: list[str] = Field(description="Exactly 2 concise, ATS-friendly resume bullet points.")
+
+
+def generate_tailored_bullets(opportunity: dict, profile: dict) -> list[str]:
+    """
+    Rewrites 2 concise, ATS-friendly resume bullets from the user's real resume context
+    incorporating missing keywords from prep_analysis or role description without fabricating skills.
+    """
+    api_key = os.environ.get("GEMINI_API_KEY")
+    groq_key = os.getenv("GROQ_API_KEY")
+
+    resume_sample = (profile.get('raw_resume_text') or profile.get('resume_text') or '').strip()[:2500]
+    prep = opportunity.get('prep_analysis') or {}
+    missing_kws = prep.get('missing_skills_or_topics') or opportunity.get('tags') or []
+
+    prompt = (
+        f"You are an expert technical resume editor.\n"
+        f"Rewrite EXACTLY 2 concise, high-impact, ATS-friendly resume bullet points based ONLY on the candidate's real projects/experience below.\n"
+        f"Naturally incorporate relevant keywords from the target role/missing skills ONLY where truthful to the candidate's work—never fabricate metrics or fake skills.\n\n"
+        f"Target Role: {opportunity.get('title')} at {opportunity.get('company')}\n"
+        f"Missing / Target Keywords: {', '.join(str(k) for k in missing_kws[:8])}\n"
+        f"Role Snippet: {(opportunity.get('description') or '')[:600]}\n\n"
+        f"Candidate Resume Context:\n{resume_sample or 'CS/IT student with Python, web development, and API projects.'}"
+    )
+
+    try:
+        llm = ChatGoogleGenerativeAI(model="gemini-3.6-flash", google_api_key=api_key, temperature=0.2)
+        structured = llm.with_structured_output(TailoredBullets)
+        res = structured.invoke(prompt)
+        return [b.strip() for b in (res.bullets or []) if b and b.strip()][:2]
+    except Exception as gemini_err:
+        print(f"[Tailor Bullets] Gemini failed ({gemini_err}), falling back to Groq...")
+        if groq_key:
+            groq_llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.2)
+            structured_groq = groq_llm.with_structured_output(TailoredBullets)
+            res = structured_groq.invoke(prompt)
+            return [b.strip() for b in (res.bullets or []) if b and b.strip()][:2]
+        raise gemini_err

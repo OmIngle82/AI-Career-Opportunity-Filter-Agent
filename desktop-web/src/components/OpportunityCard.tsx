@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Opportunity, OutreachTone, PipelineStage, PrepAnalysis, updateOpportunityStatus, updateOpportunityCrm, generateColdOutreach, generatePrepAnalysis } from "@/lib/api";
+import { Opportunity, OutreachTone, PipelineStage, PrepAnalysis, updateOpportunityStatus, updateOpportunityCrm, generateColdOutreach, generatePrepAnalysis, generateTailoredBullets } from "@/lib/api";
+import { downloadOpportunityIcs, hasCalendarEvent } from "@/lib/ics";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -9,6 +10,7 @@ import {
   ExternalLink,
   Clock,
   Calendar,
+  CalendarPlus,
   Bookmark,
   Check,
   Archive,
@@ -99,6 +101,8 @@ export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpda
   const [crmEventDate, setCrmEventDate] = useState<string>(toLocalDatetimeValue(opportunity.next_event_date));
   const [crmNotes, setCrmNotes] = useState<string>(opportunity.user_notes || "");
   const [isSavingCrm, setIsSavingCrm] = useState(false);
+  const [tailoredBullets, setTailoredBullets] = useState<string[]>(opportunity.prep_analysis?.tailored_bullets || []);
+  const [isTailoringBullets, setIsTailoringBullets] = useState(false);
   const [showPitch, setShowPitch] = useState(false);
   const [pitchDraft, setPitchDraft] = useState<string | null>(opportunity.cold_outreach_draft || null);
   const [isGeneratingPitch, setIsGeneratingPitch] = useState(false);
@@ -203,6 +207,19 @@ export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpda
       toast.error("Could not generate prep analysis");
     } finally {
       setIsGeneratingPrep(false);
+    }
+  };
+
+  const handleTailorBullets = async (forceRefresh = false) => {
+    setIsTailoringBullets(true);
+    try {
+      const res = await generateTailoredBullets(opportunity.id, forceRefresh);
+      setTailoredBullets(res.bullets || []);
+      toast.success(res.cached ? "Loaded tailored bullets" : "Generated 2 tailored resume bullets!");
+    } catch {
+      toast.error("Could not generate tailored bullets");
+    } finally {
+      setIsTailoringBullets(false);
     }
   };
 
@@ -424,6 +441,49 @@ export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpda
                   ))}
                 </ul>
               )}
+
+              {/* Tailored Resume Bullet Rewriter */}
+              <div className="pt-2 border-t border-emerald-200/70 dark:border-emerald-800/40 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-emerald-800 dark:text-emerald-300">ATS Resume Bullets:</span>
+                  <button
+                    type="button"
+                    onClick={() => handleTailorBullets(tailoredBullets.length > 0)}
+                    disabled={isTailoringBullets}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50"
+                  >
+                    {isTailoringBullets ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3 h-3" />
+                    )}
+                    <span>{tailoredBullets.length > 0 ? "Regenerate Bullets" : "Generate 2 Tailored Bullets"}</span>
+                  </button>
+                </div>
+                {tailoredBullets.length > 0 && (
+                  <div className="space-y-1.5">
+                    {tailoredBullets.map((bullet, bIdx) => (
+                      <div
+                        key={bIdx}
+                        className="flex items-start justify-between gap-2 p-2 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-emerald-200/60 dark:border-emerald-800/50 text-[11px]"
+                      >
+                        <span className="text-slate-700 dark:text-slate-300 leading-relaxed">• {bullet}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(bullet);
+                            toast.success("Copied resume bullet!");
+                          }}
+                          className="p-1 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 shrink-0"
+                          title="Copy bullet"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           ) : null}
         </div>
@@ -664,14 +724,33 @@ export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpda
             )}
           </div>
 
-          <a
-            href={opportunity.apply_url || opportunity.source_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 rounded-xl transition-all shadow-sm active:scale-98 w-full sm:w-auto"
-          >
-            {opportunity.apply_url ? "Apply Now" : "View Source"} <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+            {hasCalendarEvent(opportunity) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (downloadOpportunityIcs(opportunity)) {
+                    toast.success("Calendar event (.ics) downloaded!");
+                  } else {
+                    toast.error("Could not export calendar event");
+                  }
+                }}
+                className="flex items-center justify-center gap-1.5 px-3 py-2.5 sm:py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-xl transition-all w-full sm:w-auto"
+                title="Download .ics calendar reminder"
+              >
+                <CalendarPlus className="w-3.5 h-3.5 text-indigo-500" />
+                <span>Add to Calendar</span>
+              </button>
+            )}
+            <a
+              href={opportunity.apply_url || opportunity.source_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 rounded-xl transition-all shadow-sm active:scale-98 w-full sm:w-auto"
+            >
+              {opportunity.apply_url ? "Apply Now" : "View Source"} <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
         </div>
 
       </div>

@@ -3,6 +3,7 @@ export interface PrepAnalysis {
   missing_skills_or_topics: string[];
   prep_checklist: string[];
   estimated_prep_focus: string;
+  tailored_bullets?: string[];
 }
 
 export type PipelineStage = 'APPLIED' | 'OA' | 'INTERVIEW' | 'OFFER' | 'REJECTED';
@@ -255,4 +256,20 @@ export async function updateOpportunityCrm(
   }
   const data = await res.json();
   return data.opportunity;
+}
+
+export async function generateTailoredBullets(
+  opportunityId: string,
+  forceRefresh = false
+): Promise<{ bullets: string[]; cached: boolean }> {
+  const res = await apiFetch(`/opportunities/${opportunityId}/tailor-bullets`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ force_refresh: forceRefresh }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Failed to tailor resume bullets");
+  }
+  return res.json();
 }
