@@ -73,7 +73,7 @@ export async function fetchOpportunities(includeLowMatches = false): Promise<Opp
   try {
     const res = await apiFetch(`/opportunities?include_low_matches=${includeLowMatches}`, {
       cache: "no-store", 
-      signal: AbortSignal.timeout(15000)
+      signal: AbortSignal.timeout(30000)
     });
     
     if (!res.ok) {

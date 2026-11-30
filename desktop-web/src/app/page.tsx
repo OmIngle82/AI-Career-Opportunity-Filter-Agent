@@ -26,9 +26,19 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
-import { createClient } from "@supabase/supabase-js";
+import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { toast } from "sonner";
 import { useAuth } from "@/lib/AuthContext";
+
+let realtimeClient: SupabaseClient | null = null;
+function getRealtimeClient(): SupabaseClient | null {
+  if (realtimeClient) return realtimeClient;
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
+  const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
+  if (!supabaseUrl || !supabaseKey) return null;
+  realtimeClient = createClient(supabaseUrl, supabaseKey);
+  return realtimeClient;
+}
 
 type StatusTab = 'INBOX' | 'SAVED' | 'APPLIED' | 'DISMISSED' | 'ALL';
 
@@ -139,11 +149,8 @@ export default function Dashboard() {
 
   useEffect(() => {
     // Setup Supabase Realtime
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-    const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
-    if (!supabaseUrl || !supabaseKey) return;
-
-    const supabase = createClient(supabaseUrl, supabaseKey);
+    const supabase = getRealtimeClient();
+    if (!supabase) return;
 
     const channel = supabase.channel('custom-insert-channel')
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'opportunities' }, (payload: { new: Opportunity }) => {
