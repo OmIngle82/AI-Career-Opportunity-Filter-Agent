@@ -219,6 +219,7 @@ def process_telegram_message(message_text, link_dict, source_name, source_identi
                     'application_deadline': eval_job.application_deadline,
                     'exam_date': eval_job.exam_date,
                     'is_official_source': is_official,
+                    'matched_resume_track': getattr(eval_job, 'matched_resume_track', None),
                     'telegram_notified': False,
                 }
                 

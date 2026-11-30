@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { cleanupInbox, fetchOpportunities, Opportunity, PipelineStage, apiFetch } from "@/lib/api";
+import { cleanupInbox, fetchOpportunities, fetchOpportunitiesInsights, OpportunitiesInsights, Opportunity, PipelineStage, apiFetch } from "@/lib/api";
 import OpportunityCard from "@/components/OpportunityCard";
 import AddSourceModal from "@/components/AddSourceModal";
 import AddJobModal from "@/components/AddJobModal";
@@ -22,7 +22,10 @@ import {
   Search,
   X,
   Sparkles,
-  ArrowUpDown
+  ArrowUpDown,
+  BarChart3,
+  ChevronDown,
+  ChevronUp
 } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
@@ -55,6 +58,8 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isAddJobOpen, setIsAddJobOpen] = useState(false);
+  const [insights, setInsights] = useState<OpportunitiesInsights | null>(null);
+  const [showInsights, setShowInsights] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isCrawling, setIsCrawling] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -135,6 +140,7 @@ export default function Dashboard() {
     try {
       const data = await fetchOpportunities(lowMatches);
       setOpportunities(data);
+      fetchOpportunitiesInsights().then(setInsights).catch(() => {});
     } catch (err: unknown) {
       console.error("Failed to load opportunities:", err);
       setError("Failed to connect to the backend server. Please ensure the FastAPI backend is running.");
@@ -549,6 +555,71 @@ export default function Dashboard() {
                   </button>
                 </div>
               </div>
+
+              {/* Collapsible Funnel & Weekly Skill-Gap Insights Bar */}
+              {insights && (
+                <div className="mb-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowInsights((v) => !v)}
+                    className="w-full flex items-center justify-between gap-2 px-4 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <BarChart3 className="w-4 h-4 text-indigo-500 shrink-0" />
+                      <span className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
+                        Pipeline &amp; Skill-Gap Insights
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">
+                        {insights.funnel.total_applied} Applied
+                      </span>
+                    </div>
+                    {showInsights ? (
+                      <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                  </button>
+                  {showInsights && (
+                    <div className="px-4 pb-3.5 pt-1 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                      <div className="flex flex-wrap gap-1.5 text-xs">
+                        <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold">
+                          Applied: {insights.funnel.applied}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-semibold">
+                          OA: {insights.funnel.oa}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-semibold">
+                          Interview: {insights.funnel.interview}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-semibold">
+                          Offer: {insights.funnel.offer}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 font-semibold">
+                          Rejected: {insights.funnel.rejected}
+                        </span>
+                      </div>
+                      {insights.top_missing_skills.length > 0 && (
+                        <div>
+                          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
+                            Top Skills to Brush Up (Last 30d High-Match Leads):
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {insights.top_missing_skills.map((item) => (
+                              <span
+                                key={item.keyword}
+                                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800"
+                              >
+                                <span>{item.keyword}</span>
+                                <span className="text-[10px] opacity-75">×{item.count}</span>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {loading ? (
                 <div className="flex flex-col items-center justify-center py-20 text-slate-500 dark:text-slate-400">

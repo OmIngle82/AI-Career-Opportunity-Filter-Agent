@@ -258,6 +258,27 @@ def extract_compact_resume_summary(profile: dict) -> str:
     _RESUME_SUMMARY_CACHE[cache_key] = summary
     return summary
 
+
+def prepare_resume_tracks(tracks: Optional[list]) -> list[dict]:
+    """Caps at 3 resume tracks and pre-computes <= 150-word compact summaries for each."""
+    prepared = []
+    for idx, t in enumerate((tracks or [])[:3]):
+        if not isinstance(t, dict):
+            continue
+        name = str(t.get("name") or f"Track {idx + 1}").strip()[:60]
+        text = str(t.get("text") or "").strip()
+        if not name and not text:
+            continue
+        track_id = str(t.get("id") or f"track-{idx + 1}").strip()
+        summary = extract_compact_resume_summary({"user_id": f"track:{track_id}", "raw_resume_text": text})
+        prepared.append({
+            "id": track_id,
+            "name": name,
+            "text": text,
+            "summary": summary,
+        })
+    return prepared
+
 def apply_student_eligibility_and_scam_guards(
     eval_job: OpportunityEvaluation,
     profile: dict,
@@ -360,13 +381,26 @@ def extract_and_evaluate_opportunities(raw_text: str, link_dict: str, profile: d
 
     ai_directive = profile.get("ai_filter_directive")
     form_prefs = profile.get("form_preferences") or {}
-    resume_summary = extract_compact_resume_summary(profile)
+    resume_tracks = [t for t in (profile.get("resume_tracks") or []) if isinstance(t, dict) and (t.get("summary") or t.get("text"))]
+    if resume_tracks:
+        track_lines = []
+        for t in resume_tracks[:3]:
+            t_name = str(t.get("name") or "Track").strip()
+            t_sum = t.get("summary") or extract_compact_resume_summary({"user_id": f"track:{t_name}", "raw_resume_text": t.get("text") or ""})
+            track_lines.append(f"[{t_name}]: {t_sum}")
+        resume_block = (
+            "Multiple Resume Tracks (score against the strongest matching track and set matched_resume_track to its exact name):\n"
+            + "\n".join(track_lines)
+        )
+    else:
+        resume_block = f"Core Resume Skills & Projects: {extract_compact_resume_summary(profile)}"
+
     student_context = (
         f"Graduation Batch: {profile.get('graduation_batch') or form_prefs.get('graduation_batch') or 'Unspecified'} | "
         f"Degree/Branch: {profile.get('degree_branch') or form_prefs.get('degree_branch') or 'Unspecified'} | "
         f"Experience Level: {profile.get('experience_level') or form_prefs.get('experience_level') or 'Student / Fresher (0-1 yr)'} | "
         f"Target Exam Tracks: {profile.get('target_exam_tracks') or form_prefs.get('target_exam_tracks') or []}\n"
-        f"Core Resume Skills & Projects: {resume_summary}"
+        f"{resume_block}"
     )
     schedule_str = "\\n".join([f"- {s.get('event_name')}: {s.get('start_date')} to {s.get('end_date')}" for s in schedule])
     if not schedule_str:
@@ -744,6 +778,7 @@ def capture_manual_opportunity(
             'application_deadline': ev.application_deadline,
             'exam_date': ev.exam_date,
             'is_official_source': bool(ev.is_official_source),
+            'matched_resume_track': getattr(ev, 'matched_resume_track', None),
             'telegram_notified': False,
         }
     else:

@@ -2,8 +2,8 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { UploadCloud, Bot, Loader2, Sparkles, Check, Send, ArrowLeft, LogOut, GraduationCap, Briefcase, Bell, FileText, Save, X, Plus, ShieldBan } from "lucide-react";
-import { apiFetch, sendTestTelegramAlert } from "@/lib/api";
+import { UploadCloud, Bot, Loader2, Sparkles, Check, Send, ArrowLeft, LogOut, GraduationCap, Briefcase, Bell, FileText, Save, X, Plus, ShieldBan, Moon, Trash2 } from "lucide-react";
+import { apiFetch, ResumeTrack, sendTestTelegramAlert } from "@/lib/api";
 import { useAuth } from "@/lib/AuthContext";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { toast } from "sonner";
@@ -27,6 +27,10 @@ export default function ProfilePage() {
   const [dailyDigestEnabled, setDailyDigestEnabled] = useState(true);
   const [mutedKeywords, setMutedKeywords] = useState<string[]>(["bond", "unpaid", "night shift", "service agreement"]);
   const [mutedInput, setMutedInput] = useState("");
+  const [resumeTracks, setResumeTracks] = useState<ResumeTrack[]>([]);
+  const [quietHoursEnabled, setQuietHoursEnabled] = useState(false);
+  const [quietHoursStart, setQuietHoursStart] = useState("23:00");
+  const [quietHoursEnd, setQuietHoursEnd] = useState("07:00");
   const [rawResumeText, setRawResumeText] = useState("");
   
   const [loading, setLoading] = useState(true);
@@ -63,6 +67,12 @@ export default function ProfilePage() {
         if (Array.isArray(data.muted_keywords)) {
           setMutedKeywords(data.muted_keywords);
         }
+        if (Array.isArray(data.resume_tracks)) {
+          setResumeTracks(data.resume_tracks);
+        }
+        setQuietHoursEnabled(Boolean(data.quiet_hours_enabled));
+        setQuietHoursStart(data.quiet_hours_start || "23:00");
+        setQuietHoursEnd(data.quiet_hours_end || "07:00");
         setRawResumeText(data.raw_resume_text || "");
         if (data.ai_filter_directive) {
           setSynthesis({ summary: data.summary, directive: data.ai_filter_directive });
@@ -192,6 +202,10 @@ export default function ProfilePage() {
           min_alert_score: minAlertScore,
           daily_digest_enabled: dailyDigestEnabled,
           muted_keywords: mutedKeywords,
+          resume_tracks: resumeTracks,
+          quiet_hours_enabled: quietHoursEnabled,
+          quiet_hours_start: quietHoursStart,
+          quiet_hours_end: quietHoursEnd,
         })
       });
       if (res.ok) {
@@ -226,6 +240,10 @@ export default function ProfilePage() {
           min_alert_score: minAlertScore,
           daily_digest_enabled: dailyDigestEnabled,
           muted_keywords: mutedKeywords,
+          resume_tracks: resumeTracks,
+          quiet_hours_enabled: quietHoursEnabled,
+          quiet_hours_start: quietHoursStart,
+          quiet_hours_end: quietHoursEnd,
         })
       });
       if (res.ok) {
@@ -528,6 +546,26 @@ export default function ProfilePage() {
                 <input type="checkbox" checked={dailyDigestEnabled} onChange={(e) => setDailyDigestEnabled(e.target.checked)} className="w-4 h-4 rounded text-indigo-600" />
                 Enable Daily Morning Digest (Top 3 matches)
               </label>
+
+              <div className="mt-3.5 pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                <label className="inline-flex items-center gap-2 cursor-pointer text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300">
+                  <input type="checkbox" checked={quietHoursEnabled} onChange={(e) => setQuietHoursEnabled(e.target.checked)} className="w-4 h-4 rounded text-indigo-600" />
+                  <Moon className="w-3.5 h-3.5 text-indigo-500" />
+                  Quiet Hours (IST) — defer alerts overnight
+                </label>
+                {quietHoursEnabled && (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">Start (IST)</label>
+                      <input type="time" value={quietHoursStart} onChange={(e) => setQuietHoursStart(e.target.value)} className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg p-1.5 text-xs text-slate-900 dark:text-slate-100" />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">End (IST)</label>
+                      <input type="time" value={quietHoursEnd} onChange={(e) => setQuietHoursEnd(e.target.value)} className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg p-1.5 text-xs text-slate-900 dark:text-slate-100" />
+                    </div>
+                  </div>
+                )}
+              </div>
             </section>
 
             {/* Resume Upload */}
@@ -556,6 +594,67 @@ export default function ProfilePage() {
                   </div>
                 </div>
               )}
+
+              {/* Multi-Track Resume Profiles (Max 3) */}
+              <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-slate-800 dark:text-slate-200">Resume Tracks (Max 3)</p>
+                    <p className="text-[11px] text-slate-400">Auto-routes jobs to your best-fitting track</p>
+                  </div>
+                  {resumeTracks.length < 3 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setResumeTracks((prev) => [
+                          ...prev,
+                          { id: `track-${Date.now()}`, name: `Track ${prev.length + 1}`, text: "" },
+                        ])
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/50"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Add Track
+                    </button>
+                  )}
+                </div>
+                {resumeTracks.map((track, idx) => (
+                  <div key={track.id} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={track.name}
+                        onChange={(e) =>
+                          setResumeTracks((prev) =>
+                            prev.map((t, i) => (i === idx ? { ...t, name: e.target.value } : t))
+                          )
+                        }
+                        placeholder="e.g. Python AI/Data or Java Backend"
+                        className="flex-1 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setResumeTracks((prev) => prev.filter((_, i) => i !== idx))}
+                        className="p-1.5 text-slate-400 hover:text-rose-500 rounded-lg shrink-0"
+                        title="Remove track"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={track.text}
+                      onChange={(e) =>
+                        setResumeTracks((prev) =>
+                          prev.map((t, i) => (i === idx ? { ...t, text: e.target.value } : t))
+                        )
+                      }
+                      placeholder="Paste key skills, projects, and stack for this track..."
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-xs text-slate-800 dark:text-slate-200 resize-y"
+                    />
+                  </div>
+                ))}
+              </div>
             </section>
 
             {/* Active AI Directive Preview */}

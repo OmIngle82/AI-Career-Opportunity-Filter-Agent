@@ -37,6 +37,26 @@ export interface Opportunity {
   applied_at?: string | null;
   next_event_date?: string | null;
   user_notes?: string | null;
+  matched_resume_track?: string | null;
+}
+
+export interface ResumeTrack {
+  id: string;
+  name: string;
+  text: string;
+  summary?: string;
+}
+
+export interface OpportunitiesInsights {
+  funnel: {
+    total_applied: number;
+    applied: number;
+    oa: number;
+    interview: number;
+    offer: number;
+    rejected: number;
+  };
+  top_missing_skills: { keyword: string; count: number }[];
 }
 
 export const API_BASE_URL = 
@@ -271,5 +291,11 @@ export async function generateTailoredBullets(
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || "Failed to tailor resume bullets");
   }
+  return res.json();
+}
+
+export async function fetchOpportunitiesInsights(): Promise<OpportunitiesInsights> {
+  const res = await apiFetch(`/opportunities/insights`);
+  if (!res.ok) throw new Error("Failed to fetch insights");
   return res.json();
 }

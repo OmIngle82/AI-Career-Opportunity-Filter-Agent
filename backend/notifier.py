@@ -1,5 +1,6 @@
 import os
 import asyncio
+from datetime import datetime, timezone, timedelta
 from typing import Optional
 import httpx
 from telethon import TelegramClient, Button
@@ -103,12 +104,54 @@ async def _send_via_bot_api_http(bot_token: str, chat_id, text: str, reply_marku
     return None
 
 
-async def async_send_telegram_bot_alert(opportunity_dict: dict, chat_id: Optional[str] = None):
+def is_in_quiet_hours(profile: Optional[dict], now_utc: Optional[datetime] = None) -> bool:
+    """Returns True if profile has quiet_hours_enabled and current IST (UTC+5:30) time is inside [start, end)."""
+    if not profile or not profile.get("quiet_hours_enabled"):
+        return False
+
+    def _parse_hhmm(raw: Optional[str], default_hhmm: str) -> int:
+        val = (raw or default_hhmm).strip()
+        try:
+            parts = val.split(":")
+            h, m = int(parts[0]), int(parts[1])
+            if 0 <= h <= 23 and 0 <= m <= 59:
+                return h * 60 + m
+        except Exception:
+            pass
+        dh, dm = map(int, default_hhmm.split(":"))
+        return dh * 60 + dm
+
+    start_mins = _parse_hhmm(profile.get("quiet_hours_start"), "23:00")
+    end_mins = _parse_hhmm(profile.get("quiet_hours_end"), "07:00")
+    if start_mins == end_mins:
+        return False
+
+    ref_utc = now_utc or datetime.now(timezone.utc)
+    if ref_utc.tzinfo is None:
+        ref_utc = ref_utc.replace(tzinfo=timezone.utc)
+    ist_now = ref_utc.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    now_mins = ist_now.hour * 60 + ist_now.minute
+
+    if start_mins < end_mins:
+        return start_mins <= now_mins < end_mins
+    return now_mins >= start_mins or now_mins < end_mins
+
+
+async def async_send_telegram_bot_alert(
+    opportunity_dict: dict,
+    chat_id: Optional[str] = None,
+    profile: Optional[dict] = None,
+):
     """
     Sends an interactive Telegram alert:
-    1. Tries fast HTTPS Bot API (Render / cloud).
-    2. Falls back to Telethon MTProto MemorySession (bypasses Indian ISP blocks locally).
+    1. Respects IST quiet hours if profile is provided (returns None so outbox retries later).
+    2. Tries fast HTTPS Bot API (Render / cloud).
+    3. Falls back to Telethon MTProto MemorySession (bypasses Indian ISP blocks locally).
     """
+    if profile and is_in_quiet_hours(profile):
+        print(f"[Quiet Hours] Deferring Telegram alert for Opp ID {opportunity_dict.get('id')} until quiet hours end.")
+        return None
+
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not bot_token:
         print("[Telegram Bot] TELEGRAM_BOT_TOKEN missing in environment. Skipping alert.")
@@ -282,7 +325,7 @@ async def async_notify_new_opportunity(db, opportunity_record: dict, profile: di
     opp_id = opportunity_record.get('id')
 
     if score_val >= min_alert_score:
-        msg_id = await async_send_telegram_bot_alert(opportunity_record, chat_id=chat_id)
+        msg_id = await async_send_telegram_bot_alert(opportunity_record, chat_id=chat_id, profile=profile)
         if msg_id and opp_id and db is not None:
             try:
                 db.table('opportunities').update({'telegram_notified': True}).eq('id', opp_id).execute()

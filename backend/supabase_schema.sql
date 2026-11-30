@@ -34,6 +34,10 @@ CREATE TABLE user_profiles (
     min_alert_score INTEGER DEFAULT 60,
     daily_digest_enabled BOOLEAN DEFAULT TRUE,
     muted_keywords TEXT[] DEFAULT '{}',
+    resume_tracks JSONB DEFAULT '[]'::jsonb,
+    quiet_hours_enabled BOOLEAN DEFAULT FALSE,
+    quiet_hours_start TEXT DEFAULT '23:00',
+    quiet_hours_end TEXT DEFAULT '07:00',
     
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
@@ -82,6 +86,7 @@ CREATE TABLE opportunities (
     user_notes TEXT,
     followup_reminded BOOLEAN DEFAULT FALSE,
     event_reminded BOOLEAN DEFAULT FALSE,
+    matched_resume_track TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
@@ -149,3 +154,8 @@ ALTER TABLE public.sources ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ;
 ALTER TABLE public.sources ADD COLUMN IF NOT EXISTS consecutive_failures INTEGER DEFAULT 0;
 ALTER TABLE public.sources ADD COLUMN IF NOT EXISTS last_error TEXT;
 ALTER TABLE public.sources ADD COLUMN IF NOT EXISTS is_paused BOOLEAN DEFAULT FALSE;
+ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS resume_tracks JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS quiet_hours_enabled BOOLEAN DEFAULT FALSE;
+ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS quiet_hours_start TEXT DEFAULT '23:00';
+ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS quiet_hours_end TEXT DEFAULT '07:00';
+ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS matched_resume_track TEXT;

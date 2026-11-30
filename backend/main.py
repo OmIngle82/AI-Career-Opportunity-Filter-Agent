@@ -19,6 +19,7 @@ from services import (
     generate_cold_outreach,
     generate_prep_analysis,
     generate_tailored_bullets,
+    prepare_resume_tracks,
     is_expired_deadline,
     capture_manual_opportunity,
 )
@@ -109,7 +110,7 @@ def run_telegram_outbox_retry_sweep():
                 supabase.table('opportunities').update({'telegram_notified': True}).eq('id', opp['id']).execute()
                 continue
             chat_id = prof.get('telegram_chat_id') or os.getenv("TELEGRAM_USER_CHAT_ID")
-            msg_id = asyncio.run(async_send_telegram_bot_alert(opp, chat_id=chat_id))
+            msg_id = asyncio.run(async_send_telegram_bot_alert(opp, chat_id=chat_id, profile=prof))
             if msg_id:
                 supabase.table('opportunities').update({'telegram_notified': True}).eq('id', opp['id']).execute()
     except Exception as e:
@@ -682,6 +683,72 @@ def evaluate_and_save(input_data: OpportunityInput, background_tasks: Background
     
     return {"message": "Successfully evaluated and saved", "evaluation": evaluation.model_dump(), "db_record": db_record}
 
+@app.get("/opportunities/insights")
+def get_opportunities_insights(current_user_id: str = Depends(get_current_user)):
+    """Returns application funnel counts and top 5 missing keywords from the last 30 days."""
+    from collections import Counter
+    supabase = get_db()
+    rows = (
+        supabase.table('opportunities')
+        .select('status, pipeline_stage, match_score, prep_analysis, created_at')
+        .eq('user_id', current_user_id)
+        .execute()
+    ).data or []
+
+    funnel = {
+        "total_applied": 0,
+        "applied": 0,
+        "oa": 0,
+        "interview": 0,
+        "offer": 0,
+        "rejected": 0,
+    }
+    cutoff_30d = datetime.now(timezone.utc) - timedelta(days=30)
+    skill_counts: Counter = Counter()
+    display_case: dict[str, str] = {}
+
+    for row in rows:
+        if row.get('status') == 'APPLIED':
+            funnel["total_applied"] += 1
+            stage = (row.get('pipeline_stage') or 'APPLIED').upper()
+            if stage == 'OA':
+                funnel["oa"] += 1
+            elif stage == 'INTERVIEW':
+                funnel["interview"] += 1
+            elif stage == 'OFFER':
+                funnel["offer"] += 1
+            elif stage == 'REJECTED':
+                funnel["rejected"] += 1
+            else:
+                funnel["applied"] += 1
+
+        if (row.get('match_score') or 0) >= 60:
+            created_raw = row.get('created_at')
+            in_window = True
+            if created_raw:
+                try:
+                    dt = datetime.fromisoformat(str(created_raw).replace('Z', '+00:00'))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    in_window = dt >= cutoff_30d
+                except Exception:
+                    in_window = True
+            if in_window:
+                prep = row.get('prep_analysis') or {}
+                for kw in (prep.get('missing_skills_or_topics') or []):
+                    cleaned = str(kw or '').strip()
+                    if not cleaned:
+                        continue
+                    key = cleaned.lower()
+                    display_case.setdefault(key, cleaned)
+                    skill_counts[key] += 1
+
+    top_skills = [
+        {"keyword": display_case[k], "count": cnt}
+        for k, cnt in skill_counts.most_common(5)
+    ]
+    return {"funnel": funnel, "top_missing_skills": top_skills}
+
 @app.get("/opportunities")
 def get_opportunities(include_low_matches: bool = False, current_user_id: str = Depends(get_current_user)):
     try:
@@ -1100,6 +1167,10 @@ def get_profile(current_user_id: str = Depends(get_current_user)):
             "min_alert_score": profile.get("min_alert_score") if profile.get("min_alert_score") is not None else 60,
             "daily_digest_enabled": profile.get("daily_digest_enabled") if profile.get("daily_digest_enabled") is not None else True,
             "muted_keywords": profile.get("muted_keywords") if profile.get("muted_keywords") is not None else ["bond", "unpaid", "night shift", "service agreement"],
+            "resume_tracks": profile.get("resume_tracks") or [],
+            "quiet_hours_enabled": bool(profile.get("quiet_hours_enabled", False)),
+            "quiet_hours_start": profile.get("quiet_hours_start") or "23:00",
+            "quiet_hours_end": profile.get("quiet_hours_end") or "07:00",
             "summary": []
         }
     return {
@@ -1114,6 +1185,10 @@ def get_profile(current_user_id: str = Depends(get_current_user)):
         "min_alert_score": 60,
         "daily_digest_enabled": True,
         "muted_keywords": ["bond", "unpaid", "night shift", "service agreement"],
+        "resume_tracks": [],
+        "quiet_hours_enabled": False,
+        "quiet_hours_start": "23:00",
+        "quiet_hours_end": "07:00",
     }
 
 class SynthesizeInput(BaseModel):
@@ -1153,6 +1228,10 @@ class SaveProfileInput(BaseModel):
     min_alert_score: int = 60
     daily_digest_enabled: bool = True
     muted_keywords: List[str] = []
+    resume_tracks: List[dict] = []
+    quiet_hours_enabled: bool = False
+    quiet_hours_start: str = "23:00"
+    quiet_hours_end: str = "07:00"
 
 @app.post("/profile/save")
 def save_profile(input_data: SaveProfileInput, current_user_id: str = Depends(get_current_user)):
@@ -1160,6 +1239,7 @@ def save_profile(input_data: SaveProfileInput, current_user_id: str = Depends(ge
     res = supabase.table('user_profiles').select('*').eq('user_id', current_user_id).execute()
     
     cleaned_muted = [k.strip().lower() for k in (input_data.muted_keywords or []) if k and k.strip()]
+    prepared_tracks = prepare_resume_tracks(input_data.resume_tracks)
 
     payload = {
         'form_preferences': input_data.form_preferences,
@@ -1173,6 +1253,10 @@ def save_profile(input_data: SaveProfileInput, current_user_id: str = Depends(ge
         'min_alert_score': input_data.min_alert_score,
         'daily_digest_enabled': input_data.daily_digest_enabled,
         'muted_keywords': cleaned_muted,
+        'resume_tracks': prepared_tracks,
+        'quiet_hours_enabled': input_data.quiet_hours_enabled,
+        'quiet_hours_start': input_data.quiet_hours_start or "23:00",
+        'quiet_hours_end': input_data.quiet_hours_end or "07:00",
         'updated_at': datetime.now(timezone.utc).isoformat()
     }
 

@@ -76,6 +76,7 @@ class OpportunityEvaluation(BaseModel):
     application_deadline: Optional[str] = Field(default=None, description="Last date to apply in YYYY-MM-DD format if stated, else null.")
     exam_date: Optional[str] = Field(default=None, description="Exam or event date in YYYY-MM-DD format if stated, else null.")
     is_official_source: Optional[bool] = Field(default=False, description="True if apply_url or source is an official company career portal, .gov.in, .nic.in, or .ac.in.")
+    matched_resume_track: Optional[str] = Field(default=None, description="Exact name of the best-matching resume track if multiple resume tracks were provided, else null.")
 
 class OpportunityEvaluations(BaseModel):
     jobs: List[OpportunityEvaluation] = Field(description="List of evaluated jobs, up to 3 max.")

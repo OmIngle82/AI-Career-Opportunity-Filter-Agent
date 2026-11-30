@@ -354,8 +354,13 @@ export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpda
       </div>
 
       {/* Tags & Student Meta */}
-      {(opportunity.tags?.length || opportunity.stipend_or_ctc || opportunity.eligible_batches?.length) ? (
+      {(opportunity.tags?.length || opportunity.stipend_or_ctc || opportunity.eligible_batches?.length || opportunity.matched_resume_track) ? (
         <div className="flex flex-wrap gap-1.5 mb-4">
+          {opportunity.matched_resume_track && (
+            <span className="px-2 py-0.5 bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300 text-[11px] font-semibold rounded-md border border-violet-200 dark:border-violet-800">
+              Best Fit: {opportunity.matched_resume_track}
+            </span>
+          )}
           {opportunity.stipend_or_ctc && (
             <span className="px-2 py-0.5 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold rounded-md border border-emerald-200 dark:border-emerald-800">
               {opportunity.stipend_or_ctc}

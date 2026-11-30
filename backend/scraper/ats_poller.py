@@ -576,6 +576,7 @@ async def poll_ats_sources_for_user(db, user_id: str, profile: dict, schedule: l
                         'application_deadline': eval_job.application_deadline,
                         'exam_date': eval_job.exam_date,
                         'is_official_source': True,
+                        'matched_resume_track': getattr(eval_job, 'matched_resume_track', None),
                         'telegram_notified': False,
                     }
 
