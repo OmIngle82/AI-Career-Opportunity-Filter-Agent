@@ -194,15 +194,23 @@ async def run_scrapers():
             schedule = schedule_res.data
 
             for source in web_sources:
-                await scrape_and_evaluate_url(
-                    page=page, 
-                    url=source['url_or_identifier'], 
-                    source_name=source['name'], 
-                    source_tier=source['source_tier'],
-                    profile=profile,
-                    schedule=schedule,
-                    user_id=user_id
-                )
+                if source.get('is_paused'):
+                    print(f"[Scraper] Skipping paused source: {source.get('name')}")
+                    continue
+                from services import record_source_success, record_source_failure
+                try:
+                    await scrape_and_evaluate_url(
+                        page=page, 
+                        url=source['url_or_identifier'], 
+                        source_name=source['name'], 
+                        source_tier=source['source_tier'],
+                        profile=profile,
+                        schedule=schedule,
+                        user_id=user_id
+                    )
+                    record_source_success(db, source.get('id'))
+                except Exception as scrape_err:
+                    record_source_failure(db, source, str(scrape_err))
                 await asyncio.sleep(2.5) # Throttle loop
 
         await browser.close()

@@ -706,3 +706,35 @@ def capture_manual_opportunity(
 
     inserted = db.table('opportunities').insert(record).execute()
     return inserted.data[0] if inserted.data else record
+
+
+def record_source_success(db, source_id: str) -> None:
+    """Marks a source as healthy after a successful poll/scrape."""
+    if not source_id:
+        return
+    try:
+        db.table('sources').update({
+            'last_synced_at': datetime.now(timezone.utc).isoformat(),
+            'consecutive_failures': 0,
+            'last_error': None,
+        }).eq('id', source_id).execute()
+    except Exception as e:
+        print(f"[Source Health Warning] Could not record success for {source_id}: {e}")
+
+
+def record_source_failure(db, source: dict, err_msg: str) -> int:
+    """Increments failure count for a source and auto-pauses it at >= 5 consecutive failures."""
+    source_id = source.get('id')
+    if not source_id:
+        return 0
+    failures = int(source.get('consecutive_failures') or 0) + 1
+    is_paused = failures >= 5
+    try:
+        db.table('sources').update({
+            'consecutive_failures': failures,
+            'last_error': str(err_msg)[:300],
+            'is_paused': is_paused,
+        }).eq('id', source_id).execute()
+    except Exception as e:
+        print(f"[Source Health Warning] Could not record failure for {source_id}: {e}")
+    return failures

@@ -92,7 +92,7 @@ async def _send_via_bot_api_http(bot_token: str, chat_id, text: str, reply_marku
         payload["reply_markup"] = reply_markup
 
     try:
-        async with httpx.AsyncClient(timeout=3.5) as client:
+        async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(api_url, json=payload)
             if resp.status_code == 200:
                 data = resp.json()

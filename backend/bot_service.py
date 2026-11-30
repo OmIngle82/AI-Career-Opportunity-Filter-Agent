@@ -371,7 +371,7 @@ async def process_telegram_webhook_update(update: dict):
     db = get_db()
     api_base = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
-    async with httpx.AsyncClient(timeout=8.0) as client:
+    async with httpx.AsyncClient(timeout=10.0) as client:
         cb = update.get("callback_query")
         if cb:
             cb_id = cb.get("id")
@@ -440,7 +440,7 @@ async def _run_bot_api_polling() -> bool:
         return False
     api_base = f"https://api.telegram.org/bot{BOT_TOKEN}"
     try:
-        async with httpx.AsyncClient(timeout=8.0) as probe:
+        async with httpx.AsyncClient(timeout=10.0) as probe:
             info = await probe.get(f"{api_base}/getWebhookInfo")
             if info.status_code != 200:
                 return False
@@ -454,12 +454,12 @@ async def _run_bot_api_polling() -> bool:
 
     print("[Telegram Bot] Starting live Bot API getUpdates long-polling...")
     offset = 0
-    async with httpx.AsyncClient(timeout=35.0) as client:
+    async with httpx.AsyncClient(timeout=10.0) as client:
         while True:
             try:
                 resp = await client.get(
                     f"{api_base}/getUpdates",
-                    params={"offset": offset, "timeout": 25},
+                    params={"offset": offset, "timeout": 8},
                 )
                 if resp.status_code == 409:
                     print("[Telegram Bot] getUpdates conflict (webhook or another poller active). Stopping poller.")

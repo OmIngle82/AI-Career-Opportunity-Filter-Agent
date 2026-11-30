@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { apiFetch, CuratedAtsCompany, deleteSource, fetchCuratedAts, fetchSources, SourceItem, syncAtsNow, testAtsUrl, TestAtsResult } from "@/lib/api";
-import { X, Plus, Loader2, CheckCircle2, RefreshCw, Trash2, FlaskConical, Building2, Check } from "lucide-react";
+import { apiFetch, CuratedAtsCompany, deleteSource, fetchCuratedAts, fetchSources, resetSourceHealth, SourceItem, syncAtsNow, testAtsUrl, TestAtsResult } from "@/lib/api";
+import { X, Plus, Loader2, CheckCircle2, RefreshCw, Trash2, FlaskConical, Building2, Check, Play } from "lucide-react";
 import { toast } from "sonner";
 
 interface Props {
@@ -112,6 +112,16 @@ export default function AddSourceModal({ isOpen, onClose, onSuccess }: Props) {
       toast.success("Source removed");
     } catch {
       toast.error("Failed to delete source");
+    }
+  };
+
+  const handleResumeSource = async (id: string) => {
+    try {
+      const updated = await resetSourceHealth(id);
+      setSources((prev) => prev.map((s) => (s.id === id ? { ...s, ...updated } : s)));
+      toast.success("Source resumed and health reset");
+    } catch {
+      toast.error("Failed to resume source");
     }
   };
 
@@ -393,25 +403,59 @@ export default function AddSourceModal({ isOpen, onClose, onSuccess }: Props) {
             <div className="space-y-2 max-h-44 overflow-y-auto">
               {atsSources.map((src) => {
                 const badge = detectAtsBadge(src.url_or_identifier) || "ATS";
+                const failures = src.consecutive_failures || 0;
+                const isPaused = Boolean(src.is_paused);
+                const healthColor = isPaused
+                  ? "bg-rose-500"
+                  : failures > 0
+                    ? "bg-amber-500"
+                    : "bg-emerald-500";
+                const healthTitle = isPaused
+                  ? `Paused after ${failures} failures: ${src.last_error || "Unknown error"}`
+                  : failures > 0
+                    ? `${failures} recent failure(s): ${src.last_error || "Retrying"}`
+                    : "Healthy";
                 return (
                   <div key={src.id} className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 text-xs">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${healthColor}`}
+                          title={healthTitle}
+                        />
                         <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">{src.name}</span>
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 shrink-0">
                           {badge}
                         </span>
+                        {isPaused && (
+                          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 shrink-0">
+                            Paused
+                          </span>
+                        )}
                       </div>
                       <p className="text-slate-500 dark:text-slate-400 truncate text-[11px] mt-0.5">{src.url_or_identifier}</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteSource(src.id)}
-                      className="p-1.5 text-slate-400 hover:text-rose-500 rounded-lg transition-colors shrink-0"
-                      title="Delete source"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isPaused && (
+                        <button
+                          type="button"
+                          onClick={() => handleResumeSource(src.id)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white"
+                          title="Reset failures and resume source"
+                        >
+                          <Play className="w-2.5 h-2.5" />
+                          Resume
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSource(src.id)}
+                        className="p-1.5 text-slate-400 hover:text-rose-500 rounded-lg transition-colors shrink-0"
+                        title="Delete source"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 );
               })}

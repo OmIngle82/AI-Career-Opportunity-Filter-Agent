@@ -12,7 +12,14 @@ from supabase import create_client
 from dotenv import load_dotenv
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from services import extract_and_evaluate_opportunities, is_fuzzy_duplicate, is_expired_deadline, matches_muted_keywords
+from services import (
+    extract_and_evaluate_opportunities,
+    is_fuzzy_duplicate,
+    is_expired_deadline,
+    matches_muted_keywords,
+    record_source_success,
+    record_source_failure,
+)
 from notifier import async_notify_new_opportunity
 
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '.env'))
@@ -477,20 +484,30 @@ async def poll_ats_sources_for_user(db, user_id: str, profile: dict, schedule: l
 
     async with httpx.AsyncClient(timeout=10.0) as client:
         for src, parsed in ats_sources:
+            if src.get('is_paused'):
+                print(f"[ATS Poller] Skipping paused source: {src.get('name')}")
+                continue
+
             platform = parsed["platform"]
             source_name = src.get('name') or f"{parsed['company']} ({platform.title()})"
             print(f"[ATS Poller] Polling {source_name} [{platform}] for user {user_id}...")
 
-            if platform == "workday":
-                jobs = await fetch_workday_jobs(parsed, queries=queries, seen_urls=seen_urls, max_details=10, client=client, profile=profile)
-            elif platform == "greenhouse":
-                jobs = await fetch_greenhouse_jobs(parsed, seen_urls=seen_urls, max_jobs=10, client=client, profile=profile)
-            elif platform == "lever":
-                jobs = await fetch_lever_jobs(parsed, seen_urls=seen_urls, max_jobs=10, client=client, profile=profile)
-            elif platform == "ashby":
-                jobs = await fetch_ashby_jobs(parsed, seen_urls=seen_urls, max_jobs=10, client=client, profile=profile)
-            else:
-                jobs = []
+            try:
+                if platform == "workday":
+                    jobs = await fetch_workday_jobs(parsed, queries=queries, seen_urls=seen_urls, max_details=10, client=client, profile=profile)
+                elif platform == "greenhouse":
+                    jobs = await fetch_greenhouse_jobs(parsed, seen_urls=seen_urls, max_jobs=10, client=client, profile=profile)
+                elif platform == "lever":
+                    jobs = await fetch_lever_jobs(parsed, seen_urls=seen_urls, max_jobs=10, client=client, profile=profile)
+                elif platform == "ashby":
+                    jobs = await fetch_ashby_jobs(parsed, seen_urls=seen_urls, max_jobs=10, client=client, profile=profile)
+                else:
+                    jobs = []
+                record_source_success(db, src.get('id'))
+            except Exception as poll_err:
+                print(f"[ATS Poller] Failed polling {source_name}: {poll_err}")
+                record_source_failure(db, src, str(poll_err))
+                continue
 
             for job in jobs:
                 muted_kw = matches_muted_keywords(profile, job.get('title', ''), job.get('company', ''), job.get('description', ''))

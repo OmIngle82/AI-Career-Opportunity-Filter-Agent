@@ -93,6 +93,10 @@ CREATE TABLE public.sources (
     source_type VARCHAR(50) CHECK (source_type IN ('WEB', 'TELEGRAM', 'ATS')),
     source_tier VARCHAR(50) CHECK (source_tier IN ('TIER_1_TRUSTED', 'TIER_2_GENERIC')),
     css_selector VARCHAR DEFAULT '',
+    last_synced_at TIMESTAMPTZ,
+    consecutive_failures INTEGER DEFAULT 0,
+    last_error TEXT,
+    is_paused BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
@@ -141,3 +145,7 @@ ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS next_event_date TIMEST
 ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS user_notes TEXT;
 ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS followup_reminded BOOLEAN DEFAULT FALSE;
 ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS event_reminded BOOLEAN DEFAULT FALSE;
+ALTER TABLE public.sources ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ;
+ALTER TABLE public.sources ADD COLUMN IF NOT EXISTS consecutive_failures INTEGER DEFAULT 0;
+ALTER TABLE public.sources ADD COLUMN IF NOT EXISTS last_error TEXT;
+ALTER TABLE public.sources ADD COLUMN IF NOT EXISTS is_paused BOOLEAN DEFAULT FALSE;

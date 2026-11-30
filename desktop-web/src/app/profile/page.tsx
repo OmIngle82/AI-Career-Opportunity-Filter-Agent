@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { UploadCloud, Bot, Loader2, Sparkles, Check, Send, ArrowLeft, LogOut, GraduationCap, Briefcase, Bell, FileText, Save, X, Plus, ShieldBan } from "lucide-react";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, sendTestTelegramAlert } from "@/lib/api";
 import { useAuth } from "@/lib/AuthContext";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { toast } from "sonner";
@@ -37,6 +37,7 @@ export default function ProfilePage() {
   const [isSynthesizing, setIsSynthesizing] = useState(false);
   const [isRefining, setIsRefining] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isTestingTelegram, setIsTestingTelegram] = useState(false);
   const { username, logout } = useAuth();
   
   const [synthesis, setSynthesis] = useState<{ summary: string[], directive: string }>({ summary: [], directive: "" });
@@ -237,6 +238,19 @@ export default function ProfilePage() {
       toast.error("Network error.");
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleTestTelegram = async () => {
+    setIsTestingTelegram(true);
+    try {
+      const res = await sendTestTelegramAlert(telegramChatId);
+      toast.success(res.message || "Test Telegram alert sent!");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Could not send test Telegram alert";
+      toast.error(msg);
+    } finally {
+      setIsTestingTelegram(false);
     }
   };
 
@@ -487,7 +501,19 @@ export default function ProfilePage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3.5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">Telegram Chat ID</label>
-                  <input type="text" value={telegramChatId} onChange={(e) => setTelegramChatId(e.target.value)} className="w-full bg-transparent border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-sm text-slate-900 dark:text-slate-100" placeholder="e.g. 1220500210" />
+                  <div className="flex gap-1.5">
+                    <input type="text" value={telegramChatId} onChange={(e) => setTelegramChatId(e.target.value)} className="flex-1 min-w-0 bg-transparent border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-sm text-slate-900 dark:text-slate-100" placeholder="e.g. 1220500210" />
+                    <button
+                      type="button"
+                      onClick={handleTestTelegram}
+                      disabled={isTestingTelegram || !telegramChatId.trim()}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50 shrink-0"
+                      title="Send Test Telegram Alert"
+                    >
+                      {isTestingTelegram ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                      <span className="hidden sm:inline">Test</span>
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">Min Alert Score</label>

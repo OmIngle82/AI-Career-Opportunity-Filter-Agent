@@ -42,6 +42,7 @@ from scraper.ats_poller import (
     parse_ats_url,
 )
 import asyncio
+import threading
 from datetime import datetime, timezone, timedelta
 
 from auth import get_current_user, create_access_token, verify_password, get_password_hash
@@ -68,8 +69,15 @@ def run_ats_poller_for_user_sync(user_id: str):
     schedule = (supabase.table('user_schedules').select('*').eq('user_id', user_id).execute()).data or []
     asyncio.run(poll_ats_sources_for_user(supabase, user_id, profile, schedule))
 
+_outbox_sweep_lock = threading.Lock()
+_deadline_sweep_lock = threading.Lock()
+_followup_sweep_lock = threading.Lock()
+_event_sweep_lock = threading.Lock()
+
 def run_telegram_outbox_retry_sweep():
     """Retries recent (72h) un-notified opportunities capped at 10 items per sweep."""
+    if not _outbox_sweep_lock.acquire(blocking=False):
+        return
     try:
         supabase = get_db()
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=72)).isoformat()
@@ -105,9 +113,13 @@ def run_telegram_outbox_retry_sweep():
                 supabase.table('opportunities').update({'telegram_notified': True}).eq('id', opp['id']).execute()
     except Exception as e:
         print(f"[Outbox Sweep Warning] {e}")
+    finally:
+        _outbox_sweep_lock.release()
 
 def run_deadline_reminder_sweep():
     """Sends 48-hour Telegram deadline reminders for SAVED opportunities once."""
+    if not _deadline_sweep_lock.acquire(blocking=False):
+        return
     try:
         supabase = get_db()
         now = datetime.now(timezone.utc)
@@ -144,9 +156,13 @@ def run_deadline_reminder_sweep():
                 supabase.table('opportunities').update({'deadline_reminded': True}).eq('id', opp['id']).execute()
     except Exception as e:
         print(f"[Deadline Reminder Warning] {e}")
+    finally:
+        _deadline_sweep_lock.release()
 
 def run_followup_nudge_sweep():
     """Sends 7-day Telegram follow-up nudges for APPLIED opportunities still in APPLIED stage (max 10)."""
+    if not _followup_sweep_lock.acquire(blocking=False):
+        return
     try:
         supabase = get_db()
         cutoff_7d = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
@@ -185,9 +201,13 @@ def run_followup_nudge_sweep():
                 supabase.table('opportunities').update({'followup_reminded': True}).eq('id', opp['id']).execute()
     except Exception as e:
         print(f"[Follow-Up Nudge Warning] {e}")
+    finally:
+        _followup_sweep_lock.release()
 
 def run_event_reminder_sweep():
     """Sends 24-hour Telegram reminders for OA and INTERVIEW stages."""
+    if not _event_sweep_lock.acquire(blocking=False):
+        return
     try:
         supabase = get_db()
         now = datetime.now(timezone.utc)
@@ -227,6 +247,8 @@ def run_event_reminder_sweep():
                 supabase.table('opportunities').update({'event_reminded': True}).eq('id', opp['id']).execute()
     except Exception as e:
         print(f"[Event Reminder Warning] {e}")
+    finally:
+        _event_sweep_lock.release()
 
 def run_morning_digest_sweep():
     """Sends a daily morning digest of Top 3 matches + Closing Soon deadlines."""
@@ -403,14 +425,18 @@ async def lifespan(app: FastAPI):
     # Register Telegram Bot API Webhook on Render/cloud, or run MTProto listener locally
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
     render_url = os.getenv("RENDER_EXTERNAL_URL")
+    webhook_secret = os.getenv("TELEGRAM_WEBHOOK_SECRET")
     if bot_token and render_url:
         webhook_url = f"{render_url.rstrip('/')}/telegram/webhook"
         try:
             import httpx
-            async with httpx.AsyncClient(timeout=4.0) as client:
+            payload = {"url": webhook_url}
+            if webhook_secret:
+                payload["secret_token"] = webhook_secret
+            async with httpx.AsyncClient(timeout=10.0) as client:
                 r = await client.post(
                     f"https://api.telegram.org/bot{bot_token}/setWebhook",
-                    json={"url": webhook_url},
+                    json=payload,
                 )
                 print(f"[Telegram Webhook] setWebhook -> {webhook_url} (HTTP {r.status_code})")
         except Exception as e:
@@ -462,6 +488,12 @@ def root():
 @app.post("/telegram/webhook")
 async def telegram_webhook(request: Request, background_tasks: BackgroundTasks):
     """Receives Telegram Bot API updates (commands & inline button callbacks) asynchronously."""
+    expected_secret = os.getenv("TELEGRAM_WEBHOOK_SECRET")
+    if expected_secret:
+        provided_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
+        if provided_secret != expected_secret:
+            raise HTTPException(status_code=403, detail="Invalid webhook secret")
+
     try:
         update = await request.json()
     except Exception:
@@ -469,6 +501,23 @@ async def telegram_webhook(request: Request, background_tasks: BackgroundTasks):
     from bot_service import process_telegram_webhook_update
     background_tasks.add_task(process_telegram_webhook_update, update)
     return {"ok": True}
+
+@app.get("/telegram/health")
+def telegram_health(current_user_id: str = Depends(get_current_user)):
+    """Returns Telegram webhook/secret configuration and pending outbox count for the user."""
+    supabase = get_db()
+    pending_res = (
+        supabase.table('opportunities')
+        .select('id')
+        .eq('user_id', current_user_id)
+        .eq('telegram_notified', False)
+        .execute()
+    )
+    return {
+        "webhook_configured": bool(os.getenv("RENDER_EXTERNAL_URL") or os.getenv("TELEGRAM_WEBHOOK_URL")),
+        "secret_enabled": bool(os.getenv("TELEGRAM_WEBHOOK_SECRET")),
+        "pending_outbox_count": len(pending_res.data or []),
+    }
 
 def get_db() -> Client:
     raw_url = os.getenv("SUPABASE_URL", "")
@@ -964,6 +1013,21 @@ def delete_source(source_id: str, current_user_id: str = Depends(get_current_use
     supabase.table('sources').delete().eq('id', source_id).eq('user_id', current_user_id).execute()
     return {"message": "Source deleted successfully"}
 
+@app.post("/sources/{source_id}/reset")
+def reset_source_health(source_id: str, current_user_id: str = Depends(get_current_user)):
+    """Resets failure counters and unpauses a user's source."""
+    supabase = get_db()
+    res = (
+        supabase.table('sources')
+        .update({'consecutive_failures': 0, 'last_error': None, 'is_paused': False})
+        .eq('id', source_id)
+        .eq('user_id', current_user_id)
+        .execute()
+    )
+    if not res.data:
+        raise HTTPException(status_code=404, detail="Source not found")
+    return {"message": "Source health reset", "source": res.data[0]}
+
 @app.post("/sync-sources")
 def sync_sources(background_tasks: BackgroundTasks, current_user_id: str = Depends(get_current_user)):
     # Note: Triggering this manually will sync sources for all users in the background.
@@ -1089,6 +1153,33 @@ def save_profile(input_data: SaveProfileInput, current_user_id: str = Depends(ge
         payload['user_id'] = current_user_id
         db_result = supabase.table('user_profiles').insert(payload).execute()
     return {"message": "Profile saved successfully", "profile": db_result.data[0]}
+
+class TestTelegramInput(BaseModel):
+    telegram_chat_id: Optional[str] = None
+
+@app.post("/profile/test-telegram")
+async def test_telegram_alert(
+    input_data: TestTelegramInput = Body(default_factory=TestTelegramInput),
+    current_user_id: str = Depends(get_current_user),
+):
+    """Sends a quick test alert to the user's configured Telegram Chat ID."""
+    supabase = get_db()
+    target_chat = (input_data.telegram_chat_id or "").strip()
+    if not target_chat:
+        res = supabase.table('user_profiles').select('telegram_chat_id').eq('user_id', current_user_id).execute()
+        if res.data:
+            target_chat = (res.data[0].get('telegram_chat_id') or "").strip()
+    if not target_chat:
+        raise HTTPException(status_code=400, detail="Please enter and save a Telegram Chat ID first.")
+
+    msg = (
+        "✅ **Test Alert from AI Career Filter!**\n\n"
+        "Your Telegram notifications and interactive triage buttons are connected and live."
+    )
+    msg_id = await async_send_telegram_text(msg, chat_id=target_chat)
+    if not msg_id:
+        raise HTTPException(status_code=502, detail="Could not deliver test message via Telegram Bot API.")
+    return {"ok": True, "message": "Test Telegram alert sent!", "message_id": msg_id}
 
 # Legacy endpoints (can be kept or removed, but keeping them to not break old UI if needed)
 @app.post("/profile")

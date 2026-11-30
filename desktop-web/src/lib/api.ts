@@ -142,6 +142,10 @@ export interface SourceItem {
   url_or_identifier: string;
   source_type: 'WEB' | 'TELEGRAM' | 'ATS';
   source_tier: string;
+  last_synced_at?: string | null;
+  consecutive_failures?: number;
+  last_error?: string | null;
+  is_paused?: boolean;
 }
 
 export interface TestAtsResult {
@@ -161,6 +165,26 @@ export async function fetchSources(): Promise<SourceItem[]> {
 export async function deleteSource(id: string): Promise<void> {
   const res = await apiFetch(`/sources/${id}`, { method: "DELETE" });
   if (!res.ok) throw new Error("Failed to delete source");
+}
+
+export async function resetSourceHealth(id: string): Promise<SourceItem> {
+  const res = await apiFetch(`/sources/${id}/reset`, { method: "POST" });
+  if (!res.ok) throw new Error("Failed to reset source");
+  const data = await res.json();
+  return data.source;
+}
+
+export async function sendTestTelegramAlert(telegramChatId?: string): Promise<{ ok: boolean; message: string }> {
+  const res = await apiFetch(`/profile/test-telegram`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ telegram_chat_id: telegramChatId || undefined }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Failed to send test Telegram alert");
+  }
+  return res.json();
 }
 
 export async function testAtsUrl(url: string): Promise<TestAtsResult> {
