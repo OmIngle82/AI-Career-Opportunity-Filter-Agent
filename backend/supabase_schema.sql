@@ -76,6 +76,12 @@ CREATE TABLE opportunities (
     eligible_batches TEXT[],
     is_official_source BOOLEAN DEFAULT FALSE,
     prep_analysis JSONB,
+    pipeline_stage TEXT DEFAULT 'APPLIED',
+    applied_at TIMESTAMPTZ,
+    next_event_date TIMESTAMPTZ,
+    user_notes TEXT,
+    followup_reminded BOOLEAN DEFAULT FALSE,
+    event_reminded BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
@@ -129,3 +135,9 @@ $$ LANGUAGE plpgsql;
 
 -- Idempotent additive migrations for existing databases
 ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS muted_keywords TEXT[] DEFAULT '{}';
+ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS pipeline_stage TEXT DEFAULT 'APPLIED';
+ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS applied_at TIMESTAMPTZ;
+ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS next_event_date TIMESTAMPTZ;
+ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS user_notes TEXT;
+ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS followup_reminded BOOLEAN DEFAULT FALSE;
+ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS event_reminded BOOLEAN DEFAULT FALSE;

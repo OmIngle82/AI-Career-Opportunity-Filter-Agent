@@ -1,5 +1,6 @@
 import os
 import asyncio
+from datetime import datetime, timezone
 from typing import Optional
 import httpx
 from dotenv import load_dotenv
@@ -95,12 +96,52 @@ def handle_bot_callback(db, data: str, chat_id=None) -> tuple[str, list[dict] | 
     new_status, toast_msg = status_map[action]
     user_id = _resolve_user_id_by_chat(db, chat_id)
 
-    query = db.table('opportunities').update({'status': new_status}).eq('id', opp_id)
+    update_payload = {'status': new_status}
+    if new_status == 'APPLIED':
+        update_payload['pipeline_stage'] = 'APPLIED'
+        check_q = db.table('opportunities').select('applied_at').eq('id', opp_id)
+        if user_id:
+            check_q = check_q.eq('user_id', user_id)
+        existing = check_q.execute().data or []
+        if not existing or not existing[0].get('applied_at'):
+            update_payload['applied_at'] = datetime.now(timezone.utc).isoformat()
+
+    query = db.table('opportunities').update(update_payload).eq('id', opp_id)
     if user_id:
         query = query.eq('user_id', user_id)
     query.execute()
 
     return toast_msg, _build_action_row_spec(opp_id, active_action=action)
+
+
+def handle_bot_followup_callback(db, opp_id: str, chat_id=None) -> tuple[str, Optional[str]]:
+    """
+    Handles `followup:<id>` callback: generates a concise (< 80 words) polite follow-up DM
+    and returns (toast_message, formatted_draft_message).
+    """
+    user_id = _resolve_user_id_by_chat(db, chat_id)
+    q = db.table('opportunities').select('*').eq('id', opp_id)
+    if user_id:
+        q = q.eq('user_id', user_id)
+    res = q.execute()
+    if not res.data:
+        return "Opportunity not found", None
+
+    opp = res.data[0]
+    uid = user_id or opp.get('user_id')
+    profile = {}
+    if uid:
+        p_res = db.table('user_profiles').select('*').eq('user_id', uid).execute()
+        profile = p_res.data[0] if p_res.data else {}
+
+    from services import generate_followup_message
+
+    draft = generate_followup_message(opp, profile)
+    msg = (
+        f"✉️ **Follow-Up Draft for {opp.get('title')} @ {opp.get('company')}:**\n\n"
+        f"{draft}"
+    )
+    return "Follow-up draft generated ✉️", msg
 
 
 def _format_opp_card_spec(opp: dict, include_exam_dates: bool = False) -> dict:
@@ -339,6 +380,18 @@ async def process_telegram_webhook_update(update: dict):
             message_id = msg.get("message_id")
             existing_kb = (msg.get("reply_markup") or {}).get("inline_keyboard")
 
+            if data.startswith("followup:"):
+                opp_id = data.split(":", 1)[1]
+                toast_msg, draft_msg = await asyncio.to_thread(handle_bot_followup_callback, db, opp_id, chat_id)
+                if cb_id:
+                    await client.post(f"{api_base}/answerCallbackQuery", json={"callback_query_id": cb_id, "text": toast_msg})
+                if draft_msg and chat_id:
+                    await client.post(
+                        f"{api_base}/sendMessage",
+                        json={"chat_id": chat_id, "text": draft_msg.replace("**", ""), "disable_web_page_preview": True},
+                    )
+                return
+
             toast_msg, action_row = await asyncio.to_thread(handle_bot_callback, db, data, chat_id)
             if cb_id:
                 await client.post(f"{api_base}/answerCallbackQuery", json={"callback_query_id": cb_id, "text": toast_msg})
@@ -395,6 +448,14 @@ async def start_bot_service():
                 data_bytes = event.data
                 data = data_bytes.decode('utf-8') if isinstance(data_bytes, bytes) else str(data_bytes)
                 db = get_db()
+                if data.startswith("followup:"):
+                    opp_id = data.split(":", 1)[1]
+                    toast_msg, draft_msg = await asyncio.to_thread(handle_bot_followup_callback, db, opp_id, event.chat_id)
+                    await event.answer(toast_msg, alert=False)
+                    if draft_msg:
+                        await client.send_message(event.chat_id, draft_msg, parse_mode="md")
+                    return
+
                 toast_msg, action_row = await asyncio.to_thread(handle_bot_callback, db, data, event.chat_id)
                 await event.answer(toast_msg, alert=False)
 

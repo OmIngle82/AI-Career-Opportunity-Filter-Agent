@@ -5,6 +5,8 @@ export interface PrepAnalysis {
   estimated_prep_focus: string;
 }
 
+export type PipelineStage = 'APPLIED' | 'OA' | 'INTERVIEW' | 'OFFER' | 'REJECTED';
+
 export interface Opportunity {
   id: string;
   title: string;
@@ -30,6 +32,10 @@ export interface Opportunity {
   eligible_batches?: string[] | null;
   is_official_source?: boolean;
   prep_analysis?: PrepAnalysis | null;
+  pipeline_stage?: PipelineStage;
+  applied_at?: string | null;
+  next_event_date?: string | null;
+  user_notes?: string | null;
 }
 
 export const API_BASE_URL = 
@@ -204,4 +210,25 @@ export async function captureManualOpportunity(payload: {
     throw new Error(err.detail || "Failed to capture opportunity");
   }
   return res.json();
+}
+
+export async function updateOpportunityCrm(
+  opportunityId: string,
+  payload: {
+    pipeline_stage?: PipelineStage;
+    next_event_date?: string | null;
+    user_notes?: string | null;
+  }
+): Promise<Opportunity> {
+  const res = await apiFetch(`/opportunities/${opportunityId}/crm`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Failed to update CRM details");
+  }
+  const data = await res.json();
+  return data.opportunity;
 }

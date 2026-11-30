@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Opportunity, OutreachTone, PrepAnalysis, updateOpportunityStatus, generateColdOutreach, generatePrepAnalysis } from "@/lib/api";
+import { Opportunity, OutreachTone, PipelineStage, PrepAnalysis, updateOpportunityStatus, updateOpportunityCrm, generateColdOutreach, generatePrepAnalysis } from "@/lib/api";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -19,13 +19,15 @@ import {
   ShieldCheck,
   GraduationCap,
   Timer,
-  RefreshCw
+  RefreshCw,
+  Save
 } from "lucide-react";
 import { toast } from "sonner";
 
 interface Props {
   opportunity: Opportunity;
   onStatusChange?: (id: string, newStatus: 'INBOX' | 'SAVED' | 'APPLIED' | 'DISMISSED') => void;
+  onCrmUpdate?: (id: string, updated: Partial<Opportunity>) => void;
 }
 
 function formatRelativeTime(dateString: string): string {
@@ -68,11 +70,35 @@ function formatDate(dateString: string): string {
   }
 }
 
-export default function OpportunityCard({ opportunity, onStatusChange }: Props) {
+const STAGE_BADGE_COLORS: Record<PipelineStage, string> = {
+  APPLIED: "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700",
+  OA: "bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800",
+  INTERVIEW: "bg-indigo-100 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800",
+  OFFER: "bg-emerald-100 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800",
+  REJECTED: "bg-rose-100 dark:bg-rose-950/50 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800",
+};
+
+function toLocalDatetimeValue(isoString?: string | null): string {
+  if (!isoString) return "";
+  try {
+    const d = new Date(isoString);
+    if (isNaN(d.getTime())) return "";
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  } catch {
+    return "";
+  }
+}
+
+export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpdate }: Props) {
   const [currentStatus, setCurrentStatus] = useState<'INBOX' | 'SAVED' | 'APPLIED' | 'DISMISSED'>(
     opportunity.status || 'INBOX'
   );
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
+  const [crmStage, setCrmStage] = useState<PipelineStage>(opportunity.pipeline_stage || 'APPLIED');
+  const [crmEventDate, setCrmEventDate] = useState<string>(toLocalDatetimeValue(opportunity.next_event_date));
+  const [crmNotes, setCrmNotes] = useState<string>(opportunity.user_notes || "");
+  const [isSavingCrm, setIsSavingCrm] = useState(false);
   const [showPitch, setShowPitch] = useState(false);
   const [pitchDraft, setPitchDraft] = useState<string | null>(opportunity.cold_outreach_draft || null);
   const [isGeneratingPitch, setIsGeneratingPitch] = useState(false);
@@ -177,6 +203,30 @@ export default function OpportunityCard({ opportunity, onStatusChange }: Props) 
       toast.error("Could not generate prep analysis");
     } finally {
       setIsGeneratingPrep(false);
+    }
+  };
+
+  const handleSaveCrm = async () => {
+    setIsSavingCrm(true);
+    try {
+      const isoDate = crmEventDate ? new Date(crmEventDate).toISOString() : "";
+      const updated = await updateOpportunityCrm(opportunity.id, {
+        pipeline_stage: crmStage,
+        next_event_date: isoDate,
+        user_notes: crmNotes,
+      });
+      if (onCrmUpdate) {
+        onCrmUpdate(opportunity.id, {
+          pipeline_stage: updated.pipeline_stage || crmStage,
+          next_event_date: updated.next_event_date ?? (isoDate || null),
+          user_notes: updated.user_notes ?? crmNotes,
+        });
+      }
+      toast.success("Application CRM updated!");
+    } catch {
+      toast.error("Failed to save CRM changes");
+    } finally {
+      setIsSavingCrm(false);
     }
   };
 
@@ -521,6 +571,72 @@ export default function OpportunityCard({ opportunity, onStatusChange }: Props) 
             </button>
           </div>
         </div>
+
+        {/* Applied CRM Pipeline Strip */}
+        {currentStatus === 'APPLIED' && (
+          <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/60 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Stage
+                </span>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${STAGE_BADGE_COLORS[crmStage]}`}>
+                  {crmStage}
+                </span>
+              </div>
+              <select
+                value={crmStage}
+                onChange={(e) => setCrmStage(e.target.value as PipelineStage)}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-medium text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                aria-label="Pipeline Stage"
+              >
+                <option value="APPLIED">Applied</option>
+                <option value="OA">OA / Test</option>
+                <option value="INTERVIEW">Interview</option>
+                <option value="OFFER">Offer</option>
+                <option value="REJECTED">Rejected</option>
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="min-w-0">
+                <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  OA / Interview Date
+                </label>
+                <input
+                  type="datetime-local"
+                  value={crmEventDate}
+                  onChange={(e) => setCrmEventDate(e.target.value)}
+                  className="w-full min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <div className="min-w-0">
+                <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Notes
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={crmNotes}
+                    onChange={(e) => setCrmNotes(e.target.value)}
+                    placeholder="Referred by..., HackerRank link..."
+                    className="flex-1 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveCrm}
+                    disabled={isSavingCrm}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-50 shrink-0"
+                    title="Save CRM details"
+                  >
+                    {isSavingCrm ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
+                    <span>Save</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Footer Meta & Apply Button */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-1">

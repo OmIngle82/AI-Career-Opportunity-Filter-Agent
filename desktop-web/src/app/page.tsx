@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { cleanupInbox, fetchOpportunities, Opportunity, apiFetch } from "@/lib/api";
+import { cleanupInbox, fetchOpportunities, Opportunity, PipelineStage, apiFetch } from "@/lib/api";
 import OpportunityCard from "@/components/OpportunityCard";
 import AddSourceModal from "@/components/AddSourceModal";
 import AddJobModal from "@/components/AddJobModal";
@@ -35,6 +35,7 @@ type StatusTab = 'INBOX' | 'SAVED' | 'APPLIED' | 'DISMISSED' | 'ALL';
 export default function Dashboard() {
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [activeStatusTab, setActiveStatusTab] = useState<StatusTab>('INBOX');
+  const [appliedStageFilter, setAppliedStageFilter] = useState<'ALL' | PipelineStage>('ALL');
   const [activeFilter, setActiveFilter] = useState('All');
   const [closingSoonOnly, setClosingSoonOnly] = useState(false);
   const [includeLowMatches, setIncludeLowMatches] = useState(false);
@@ -51,7 +52,21 @@ export default function Dashboard() {
 
   const handleStatusChange = (id: string, newStatus: 'INBOX' | 'SAVED' | 'APPLIED' | 'DISMISSED') => {
     setOpportunities((prev) =>
-      prev.map((opp) => (opp.id === id ? { ...opp, status: newStatus } : opp))
+      prev.map((opp) =>
+        opp.id === id
+          ? {
+              ...opp,
+              status: newStatus,
+              pipeline_stage: newStatus === 'APPLIED' ? (opp.pipeline_stage || 'APPLIED') : opp.pipeline_stage,
+            }
+          : opp
+      )
+    );
+  };
+
+  const handleCrmUpdate = (id: string, updated: Partial<Opportunity>) => {
+    setOpportunities((prev) =>
+      prev.map((opp) => (opp.id === id ? { ...opp, ...updated } : opp))
     );
   };
 
@@ -331,12 +346,27 @@ export default function Dashboard() {
             }
           ];
 
+          const appliedOpps = opportunities.filter((o) => o.status === 'APPLIED');
+          const stageFilters: { id: 'ALL' | PipelineStage; label: string; count: number }[] = [
+            { id: 'ALL', label: 'All', count: appliedOpps.length },
+            { id: 'APPLIED', label: 'Applied', count: appliedOpps.filter((o) => (o.pipeline_stage || 'APPLIED') === 'APPLIED').length },
+            { id: 'OA', label: 'OA', count: appliedOpps.filter((o) => o.pipeline_stage === 'OA').length },
+            { id: 'INTERVIEW', label: 'Interview', count: appliedOpps.filter((o) => o.pipeline_stage === 'INTERVIEW').length },
+            { id: 'OFFER', label: 'Offer', count: appliedOpps.filter((o) => o.pipeline_stage === 'OFFER').length },
+            { id: 'REJECTED', label: 'Rejected', count: appliedOpps.filter((o) => o.pipeline_stage === 'REJECTED').length },
+          ];
+
           const q = searchQuery.trim().toLowerCase();
           const filteredOpportunities = opportunities
             .filter((opp) => {
               const oppStatus = opp.status || 'INBOX';
               if (activeStatusTab !== 'ALL' && oppStatus !== activeStatusTab) {
                 return false;
+              }
+              if (activeStatusTab === 'APPLIED' && appliedStageFilter !== 'ALL') {
+                if ((opp.pipeline_stage || 'APPLIED') !== appliedStageFilter) {
+                  return false;
+                }
               }
               if (activeFilter !== 'All' && (opp.category || 'Other') !== activeFilter) {
                 return false;
@@ -402,6 +432,31 @@ export default function Dashboard() {
               </div>
 
               {/* Category Filter Pills & Student Controls */}
+              {activeStatusTab === 'APPLIED' && (
+                <div className="flex flex-wrap items-center gap-1.5 mb-3">
+                  {stageFilters.map((st) => {
+                    const active = appliedStageFilter === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setAppliedStageFilter(st.id)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold transition-all border ${
+                          active
+                            ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                            : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800"
+                        }`}
+                      >
+                        <span>{st.label}</span>
+                        <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${active ? "bg-white/20 text-white" : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400"}`}>
+                          {st.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <div className="flex items-center gap-1.5 sm:gap-2 mb-3 overflow-x-auto pb-2 scrollbar-hide -mx-3 px-3 sm:mx-0 sm:px-0">
                 {['All', 'Job', 'Internship', 'Exam', 'Hackathon', 'Other'].map((f) => (
                   <button
@@ -552,6 +607,7 @@ export default function Dashboard() {
                       key={opp.id} 
                       opportunity={opp} 
                       onStatusChange={handleStatusChange} 
+                      onCrmUpdate={handleCrmUpdate}
                     />
                   ))}
                 </div>

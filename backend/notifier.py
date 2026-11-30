@@ -147,15 +147,19 @@ async def async_send_telegram_bot_alert(opportunity_dict: dict, chat_id: Optiona
         await client.disconnect()
 
 
-async def async_send_telegram_text(message_text: str, chat_id: Optional[str] = None):
-    """Sends a formatted notification (used for deadline reminders & digests)."""
+async def async_send_telegram_text(
+    message_text: str,
+    chat_id: Optional[str] = None,
+    reply_markup: Optional[dict] = None,
+):
+    """Sends a formatted notification (used for deadline reminders, CRM nudges & digests)."""
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not bot_token:
         return None
 
     target_chat = _resolve_chat_id(chat_id)
 
-    http_msg_id = await _send_via_bot_api_http(bot_token, target_chat, message_text, None)
+    http_msg_id = await _send_via_bot_api_http(bot_token, target_chat, message_text, reply_markup)
     if http_msg_id:
         return http_msg_id
 
@@ -164,13 +168,26 @@ async def async_send_telegram_text(message_text: str, chat_id: Optional[str] = N
     if not api_id or not api_hash:
         return None
 
+    buttons = None
+    if reply_markup and reply_markup.get("inline_keyboard"):
+        buttons = []
+        for row in reply_markup["inline_keyboard"]:
+            btn_row = []
+            for b in row:
+                if b.get("url"):
+                    btn_row.append(Button.url(b["text"], b["url"]))
+                elif b.get("callback_data"):
+                    btn_row.append(Button.inline(b["text"], data=b["callback_data"]))
+            if btn_row:
+                buttons.append(btn_row)
+
     client = TelegramClient(MemorySession(), api_id, api_hash)
     try:
         await client.start(bot_token=bot_token)
         try:
-            msg = await client.send_message(target_chat, message_text, parse_mode="md")
+            msg = await client.send_message(target_chat, message_text, buttons=buttons, parse_mode="md")
         except Exception:
-            msg = await client.send_message(target_chat, message_text.replace("**", ""))
+            msg = await client.send_message(target_chat, message_text.replace("**", ""), buttons=buttons)
         return msg.id
     except Exception as e:
         print(f"[Telegram Bot Error] Failed to send text alert: {e}")

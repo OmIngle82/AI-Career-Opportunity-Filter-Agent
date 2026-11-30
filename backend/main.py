@@ -145,6 +145,89 @@ def run_deadline_reminder_sweep():
     except Exception as e:
         print(f"[Deadline Reminder Warning] {e}")
 
+def run_followup_nudge_sweep():
+    """Sends 7-day Telegram follow-up nudges for APPLIED opportunities still in APPLIED stage (max 10)."""
+    try:
+        supabase = get_db()
+        cutoff_7d = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+        res = (
+            supabase.table('opportunities')
+            .select('*')
+            .eq('status', 'APPLIED')
+            .eq('pipeline_stage', 'APPLIED')
+            .eq('followup_reminded', False)
+            .lte('applied_at', cutoff_7d)
+            .limit(10)
+            .execute()
+        )
+        items = res.data or []
+        if not items:
+            return
+        profiles_cache = {}
+        for opp in items:
+            uid = opp.get('user_id')
+            if uid not in profiles_cache:
+                p_res = supabase.table('user_profiles').select('*').eq('user_id', uid).execute()
+                profiles_cache[uid] = p_res.data[0] if p_res.data else {}
+            chat_id = profiles_cache[uid].get('telegram_chat_id') or os.getenv("TELEGRAM_USER_CHAT_ID")
+            msg = (
+                f"👋 **7-Day Follow-Up Nudge**\n\n"
+                f"You applied to **{opp.get('title')}** at **{opp.get('company')}** 7 days ago — "
+                f"want a quick follow-up message?"
+            )
+            markup = {
+                "inline_keyboard": [[
+                    {"text": "✉️ Draft Follow-Up", "callback_data": f"followup:{opp['id']}"}
+                ]]
+            }
+            msg_id = asyncio.run(async_send_telegram_text(msg, chat_id=chat_id, reply_markup=markup))
+            if msg_id:
+                supabase.table('opportunities').update({'followup_reminded': True}).eq('id', opp['id']).execute()
+    except Exception as e:
+        print(f"[Follow-Up Nudge Warning] {e}")
+
+def run_event_reminder_sweep():
+    """Sends 24-hour Telegram reminders for OA and INTERVIEW stages."""
+    try:
+        supabase = get_db()
+        now = datetime.now(timezone.utc)
+        horizon = (now + timedelta(hours=24)).isoformat()
+        res = (
+            supabase.table('opportunities')
+            .select('*')
+            .in_('pipeline_stage', ['OA', 'INTERVIEW'])
+            .eq('event_reminded', False)
+            .gte('next_event_date', now.isoformat())
+            .lte('next_event_date', horizon)
+            .limit(10)
+            .execute()
+        )
+        items = res.data or []
+        if not items:
+            return
+        profiles_cache = {}
+        for opp in items:
+            uid = opp.get('user_id')
+            if uid not in profiles_cache:
+                p_res = supabase.table('user_profiles').select('*').eq('user_id', uid).execute()
+                profiles_cache[uid] = p_res.data[0] if p_res.data else {}
+            chat_id = profiles_cache[uid].get('telegram_chat_id') or os.getenv("TELEGRAM_USER_CHAT_ID")
+            stage = opp.get('pipeline_stage') or 'OA'
+            event_dt = str(opp.get('next_event_date', ''))[:16].replace('T', ' ')
+            notes = (opp.get('user_notes') or '').strip()
+            msg_lines = [
+                f"🚨 **Upcoming {stage} Reminder (Next 24h)!**",
+                f"💼 **{opp.get('title')}** at **{opp.get('company')}**",
+                f"📅 Scheduled: **{event_dt} UTC**",
+            ]
+            if notes:
+                msg_lines.append(f"📝 Notes: {notes}")
+            msg_id = asyncio.run(async_send_telegram_text("\n".join(msg_lines), chat_id=chat_id))
+            if msg_id:
+                supabase.table('opportunities').update({'event_reminded': True}).eq('id', opp['id']).execute()
+    except Exception as e:
+        print(f"[Event Reminder Warning] {e}")
+
 def run_morning_digest_sweep():
     """Sends a daily morning digest of Top 3 matches + Closing Soon deadlines."""
     try:
@@ -266,10 +349,12 @@ def check_scheduler_state(trigger_tasks=True, background_tasks: BackgroundTasks 
                 if background_tasks:
                     background_tasks.add_task(run_morning_digest_sweep)
 
-        # Always run lightweight outbox retry & 48h deadline reminder checks
+        # Always run lightweight outbox retry, 48h deadline, 7d follow-up & 24h event reminder checks
         if trigger_tasks and background_tasks:
             background_tasks.add_task(run_telegram_outbox_retry_sweep)
             background_tasks.add_task(run_deadline_reminder_sweep)
+            background_tasks.add_task(run_followup_nudge_sweep)
+            background_tasks.add_task(run_event_reminder_sweep)
                     
         return {"needs_sync": needs_sync, "needs_crawl": needs_crawl, "needs_exam_radar": needs_exam_radar, "state": state}
     except Exception as e:
@@ -590,11 +675,71 @@ def update_opportunity_status(
         raise HTTPException(status_code=400, detail=f"Invalid status. Must be one of: {valid_statuses}")
         
     supabase = get_db()
-    res = supabase.table('opportunities').update({'status': new_status}).eq('id', opportunity_id).eq('user_id', current_user_id).execute()
+    existing_res = supabase.table('opportunities').select('id, applied_at').eq('id', opportunity_id).eq('user_id', current_user_id).execute()
+    if not existing_res.data:
+        raise HTTPException(status_code=404, detail="Opportunity not found")
+
+    update_payload = {'status': new_status}
+    if new_status == 'APPLIED':
+        update_payload['pipeline_stage'] = 'APPLIED'
+        if not existing_res.data[0].get('applied_at'):
+            update_payload['applied_at'] = datetime.now(timezone.utc).isoformat()
+
+    res = supabase.table('opportunities').update(update_payload).eq('id', opportunity_id).eq('user_id', current_user_id).execute()
     if not res.data:
         raise HTTPException(status_code=404, detail="Opportunity not found")
         
     return {"message": "Status updated successfully", "opportunity": res.data[0]}
+
+
+class OpportunityCrmUpdate(BaseModel):
+    pipeline_stage: Optional[Literal['APPLIED', 'OA', 'INTERVIEW', 'OFFER', 'REJECTED']] = None
+    next_event_date: Optional[str] = None
+    user_notes: Optional[str] = None
+
+@app.patch("/opportunities/{opportunity_id}/crm")
+def update_opportunity_crm(
+    opportunity_id: str,
+    crm_data: OpportunityCrmUpdate,
+    current_user_id: str = Depends(get_current_user),
+):
+    """Updates CRM pipeline stage, next OA/Interview date, and user notes."""
+    supabase = get_db()
+    existing_res = supabase.table('opportunities').select('*').eq('id', opportunity_id).eq('user_id', current_user_id).execute()
+    if not existing_res.data:
+        raise HTTPException(status_code=404, detail="Opportunity not found")
+
+    existing = existing_res.data[0]
+    payload: dict = {}
+
+    if crm_data.pipeline_stage is not None:
+        payload['pipeline_stage'] = crm_data.pipeline_stage
+
+    if crm_data.user_notes is not None:
+        payload['user_notes'] = crm_data.user_notes
+
+    if crm_data.next_event_date is not None:
+        cleaned_date = crm_data.next_event_date.strip()
+        if not cleaned_date:
+            payload['next_event_date'] = None
+        else:
+            try:
+                parsed_dt = datetime.fromisoformat(cleaned_date.replace('Z', '+00:00'))
+                if parsed_dt.tzinfo is None:
+                    parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+                payload['next_event_date'] = parsed_dt.isoformat()
+                if parsed_dt > datetime.now(timezone.utc) and payload['next_event_date'] != existing.get('next_event_date'):
+                    payload['event_reminded'] = False
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid next_event_date format. Use ISO 8601.")
+
+    if not payload:
+        return {"message": "No CRM changes provided", "opportunity": existing}
+
+    res = supabase.table('opportunities').update(payload).eq('id', opportunity_id).eq('user_id', current_user_id).execute()
+    if not res.data:
+        raise HTTPException(status_code=404, detail="Opportunity not found")
+    return {"message": "CRM updated successfully", "opportunity": res.data[0]}
 
 class OutreachRequest(BaseModel):
     tone: Literal["linkedin_dm", "referral_request", "cold_email"] = "linkedin_dm"

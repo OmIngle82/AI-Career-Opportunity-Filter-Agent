@@ -504,6 +504,36 @@ Target Opportunity:
             return _extract_llm_text(res.content)
         raise gemini_err
 
+
+def generate_followup_message(opportunity: dict, profile: dict) -> str:
+    """Generates a concise (< 80 words) polite follow-up DM 7 days after applying."""
+    api_key = os.environ.get("GEMINI_API_KEY")
+    groq_key = os.getenv("GROQ_API_KEY")
+
+    resume_sample = profile.get('raw_resume_text') or profile.get('resume_text') or ''
+    candidate_name = resume_sample.split('\n')[0].strip() if resume_sample else "Candidate"
+    company = opportunity.get('company') or 'your team'
+    title = opportunity.get('title') or 'the role'
+
+    prompt = (
+        f"Write a polite, concise (< 80 words) LinkedIn/email follow-up message from {candidate_name} "
+        f"about their {title} application submitted 7 days ago at {company}.\n"
+        f"Candidate background snippet: {extract_compact_resume_summary(profile)}\n"
+        f"Rules: Mention 1 relevant strength, politely ask about next steps, no placeholders like [Name], output ONLY the message."
+    )
+
+    try:
+        llm = ChatGoogleGenerativeAI(model="gemini-3.6-flash", google_api_key=api_key, temperature=0.4)
+        res = llm.invoke(prompt)
+        return _extract_llm_text(res.content)
+    except Exception as gemini_err:
+        print(f"[Follow-Up Draft] Gemini failed ({gemini_err}), falling back to Groq...")
+        if groq_key:
+            groq_llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.4)
+            res = groq_llm.invoke(prompt)
+            return _extract_llm_text(res.content)
+        raise gemini_err
+
 def generate_prep_analysis(opportunity: dict, profile: dict) -> dict:
     """
     Compares the student's resume & degree against the role/exam to produce
