@@ -21,10 +21,9 @@ from groq import Groq
 def should_retry_exception(exception):
     return isinstance(exception, (ResourceExhausted, ServiceUnavailable, GoogleAPIError))
 
-@retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=retry_if_exception(should_retry_exception))
 def synthesize_directive(preferences: dict, resume: str) -> dict:
     api_key = os.environ.get("GEMINI_API_KEY")
-    llm = ChatGoogleGenerativeAI(model="gemini-3.6-flash", google_api_key=api_key)
+    llm = ChatGoogleGenerativeAI(model="gemini-3.6-flash", google_api_key=api_key, timeout=20.0, max_retries=1)
     
     prompt = PromptTemplate.from_template("""
     You are an AI Persona Compiler. Synthesize the following user preferences and resume into a concise summary and a strict AI Filter Directive.
@@ -65,10 +64,9 @@ def synthesize_directive(preferences: dict, resume: str) -> dict:
             return _call_openrouter_structured(prompt.format(preferences=str(preferences), resume=resume), ProfileSynthesis, temperature=0.2).model_dump()
         raise gemini_err
 
-@retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=retry_if_exception(should_retry_exception))
 def refine_directive(current_summary: list, current_directive: str, feedback: str) -> dict:
     api_key = os.environ.get("GEMINI_API_KEY")
-    llm = ChatGoogleGenerativeAI(model="gemini-3.6-flash", google_api_key=api_key)
+    llm = ChatGoogleGenerativeAI(model="gemini-3.6-flash", google_api_key=api_key, timeout=20.0, max_retries=1)
     
     prompt = PromptTemplate.from_template("""
     You are an AI Persona Compiler. Based on the user's new feedback, refine their current profile summary and AI filter directive.
