@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { UploadCloud, Bot, Loader2, Sparkles, Check, Send, ArrowLeft, LogOut, GraduationCap, Briefcase, Bell, FileText, Save, X, Plus, ShieldBan, Moon, Trash2, ShieldCheck, CheckCircle2, AlertTriangle, XCircle, RefreshCw } from "lucide-react";
+import { UploadCloud, Bot, Loader2, Sparkles, Check, Send, ArrowLeft, LogOut, GraduationCap, Briefcase, Bell, FileText, Save, X, Plus, ShieldBan, Moon, Trash2, ShieldCheck, CheckCircle2, AlertTriangle, XCircle, RefreshCw, Copy, ChevronDown, ChevronUp } from "lucide-react";
 import { apiFetch, ResumeAtsAudit, ResumeTrack, runResumeAtsAudit, sendTestTelegramAlert } from "@/lib/api";
 import { useAuth } from "@/lib/AuthContext";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -32,7 +32,9 @@ export default function ProfilePage() {
   const [quietHoursStart, setQuietHoursStart] = useState("23:00");
   const [quietHoursEnd, setQuietHoursEnd] = useState("07:00");
   const [rawResumeText, setRawResumeText] = useState("");
+  const [showResumeText, setShowResumeText] = useState(false);
   const [atsAudit, setAtsAudit] = useState<ResumeAtsAudit | null>(null);
+  const [atsTab, setAtsTab] = useState<"overview" | "pros_cons" | "improvements">("overview");
   const [isAuditing, setIsAuditing] = useState(false);
   
   const [loading, setLoading] = useState(true);
@@ -611,25 +613,46 @@ export default function ProfilePage() {
 
               {rawResumeText && (
                 <div className="space-y-3">
-                  <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
-                    <p className="text-[11px] font-semibold text-indigo-500 mb-1.5 uppercase tracking-wider">Extracted Resume Text</p>
-                    <div className="h-28 overflow-y-auto text-[11px] text-slate-600 dark:text-slate-400 font-mono whitespace-pre-wrap pr-2">
-                      {rawResumeText}
-                    </div>
+                  <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setShowResumeText((v) => !v)}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-slate-100/70 dark:hover:bg-slate-900 transition-colors"
+                    >
+                      <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">
+                        Extracted Resume · {rawResumeText.trim().split(/\s+/).filter(Boolean).length} words
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        {showResumeText ? "Hide" : "Preview"}
+                        {showResumeText ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      </span>
+                    </button>
+                    {showResumeText && (
+                      <div className="px-3 pb-3 pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                        <div className="h-28 overflow-y-auto text-[11px] text-slate-600 dark:text-slate-400 font-mono whitespace-pre-wrap pr-2">
+                          {rawResumeText}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* ATS Resume Audit Trigger & Report */}
-                  <div className="p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/70 space-y-3">
+                  <div className="p-3.5 rounded-xl bg-gradient-to-b from-slate-50 to-white dark:from-slate-800/60 dark:to-slate-900/60 border border-slate-200 dark:border-slate-700/80 space-y-3 shadow-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                        <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">ATS Resume Audit</span>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800 flex items-center justify-center shrink-0">
+                          <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                        </div>
+                        <div className="min-w-0">
+                          <span className="block text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 truncate">ATS Resume Checker</span>
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400">Rules + AI quality audit</span>
+                        </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => handleRunAtsAudit(Boolean(atsAudit))}
                         disabled={isAuditing}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs disabled:opacity-50 transition-colors"
                       >
                         {isAuditing ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -638,79 +661,181 @@ export default function ProfilePage() {
                         ) : (
                           <Sparkles className="w-3.5 h-3.5" />
                         )}
-                        <span>{isAuditing ? "Auditing..." : atsAudit ? "Re-run Audit" : "Check ATS Score"}</span>
+                        <span>{isAuditing ? "Auditing..." : atsAudit ? "Re-run" : "Check ATS Score"}</span>
                       </button>
                     </div>
 
                     {atsAudit && (
-                      <div className="space-y-3 pt-2 border-t border-slate-200/80 dark:border-slate-700/60">
-                        {/* Score & Verdict */}
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span
-                            className={`px-2.5 py-1 rounded-lg text-xs font-extrabold border ${
-                              atsAudit.ats_score >= 75
-                                ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
-                                : atsAudit.ats_score >= 55
-                                  ? "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800"
-                                  : "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800"
-                            }`}
-                          >
-                            ATS Score: {atsAudit.ats_score}/100
-                          </span>
-                          <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">{atsAudit.verdict}</span>
+                      <div className="space-y-3 pt-2.5 border-t border-slate-200/80 dark:border-slate-700/60">
+                        {/* Score Bar & Verdict */}
+                        <div className="p-2.5 rounded-xl bg-white dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-baseline gap-1.5">
+                              <span
+                                className={`text-lg font-black tabular-nums ${
+                                  atsAudit.ats_score >= 75
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : atsAudit.ats_score >= 55
+                                      ? "text-amber-600 dark:text-amber-400"
+                                      : "text-rose-600 dark:text-rose-400"
+                                }`}
+                              >
+                                {atsAudit.ats_score}
+                              </span>
+                              <span className="text-[11px] font-semibold text-slate-400">/ 100 ATS Score</span>
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                atsAudit.ats_score >= 75
+                                  ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
+                                  : atsAudit.ats_score >= 55
+                                    ? "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+                                    : "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800"
+                              }`}
+                            >
+                              {atsAudit.verdict}
+                            </span>
+                          </div>
+                          <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-500 ${
+                                atsAudit.ats_score >= 75
+                                  ? "bg-emerald-500"
+                                  : atsAudit.ats_score >= 55
+                                    ? "bg-amber-500"
+                                    : "bg-rose-500"
+                              }`}
+                              style={{ width: `${Math.min(100, Math.max(4, atsAudit.ats_score))}%` }}
+                            />
+                          </div>
+                          {atsAudit.rule_checks?.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                              <span className="text-emerald-600 dark:text-emerald-400">
+                                {atsAudit.rule_checks.filter((r) => r.status === "pass").length} Passed
+                              </span>
+                              <span>·</span>
+                              <span className="text-amber-600 dark:text-amber-400">
+                                {atsAudit.rule_checks.filter((r) => r.status === "warn").length} Warnings
+                              </span>
+                              <span>·</span>
+                              <span className="text-rose-600 dark:text-rose-400">
+                                {atsAudit.rule_checks.filter((r) => r.status === "fail").length} Needs Fix
+                              </span>
+                            </div>
+                          )}
                         </div>
 
-                        {/* Deterministic Rule Checks */}
-                        {atsAudit.rule_checks?.length > 0 && (
-                          <div className="space-y-1.5">
-                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">ATS Guideline Checks</p>
-                            <div className="space-y-1">
-                              {atsAudit.rule_checks.map((rc, i) => (
-                                <div key={i} className="flex items-start gap-2 text-[11px]">
-                                  {rc.status === "pass" ? (
-                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
-                                  ) : rc.status === "warn" ? (
-                                    <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
-                                  ) : (
-                                    <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
-                                  )}
-                                  <div className="min-w-0">
-                                    <span className="font-semibold text-slate-800 dark:text-slate-200">{rc.rule}: </span>
-                                    <span className="text-slate-600 dark:text-slate-400">{rc.detail}</span>
-                                  </div>
+                        {/* Compact Segmented Tabs */}
+                        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60">
+                          {[
+                            { id: "overview" as const, label: "Guidelines" },
+                            { id: "pros_cons" as const, label: "Pros & Cons" },
+                            { id: "improvements" as const, label: "Action Plan" },
+                          ].map((tab) => (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => setAtsTab(tab.id)}
+                              className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all ${
+                                atsTab === tab.id
+                                  ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs"
+                                  : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+                              }`}
+                            >
+                              {tab.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {/* Tab 1: Deterministic Rule Checks + Missing Sections */}
+                        {atsTab === "overview" && (
+                          <div className="space-y-2">
+                            {atsAudit.rule_checks?.map((rc, i) => (
+                              <div
+                                key={i}
+                                className="flex items-start gap-2 p-2 rounded-lg bg-white dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 text-[11px]"
+                              >
+                                {rc.status === "pass" ? (
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                                ) : rc.status === "warn" ? (
+                                  <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                                ) : (
+                                  <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+                                )}
+                                <div className="min-w-0">
+                                  <span className="font-semibold text-slate-800 dark:text-slate-200">{rc.rule}: </span>
+                                  <span className="text-slate-600 dark:text-slate-400">{rc.detail}</span>
                                 </div>
-                              ))}
+                              </div>
+                            ))}
+                            {atsAudit.missing_sections?.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400">Missing:</span>
+                                {atsAudit.missing_sections.map((sec, idx) => (
+                                  <span
+                                    key={idx}
+                                    className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800"
+                                  >
+                                    {sec}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Tab 2: Pros & Cons */}
+                        {atsTab === "pros_cons" && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
+                            <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-800/50 space-y-1.5">
+                              <p className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Pros
+                              </p>
+                              <ul className="space-y-1 text-slate-700 dark:text-slate-300 list-disc pl-3.5">
+                                {(atsAudit.pros || []).map((p, i) => (
+                                  <li key={i}>{p}</li>
+                                ))}
+                              </ul>
+                            </div>
+                            <div className="p-2.5 rounded-xl bg-rose-50/70 dark:bg-rose-950/25 border border-rose-200/70 dark:border-rose-800/50 space-y-1.5">
+                              <p className="font-bold text-rose-800 dark:text-rose-300 flex items-center gap-1">
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                                Cons &amp; Red Flags
+                              </p>
+                              <ul className="space-y-1 text-slate-700 dark:text-slate-300 list-disc pl-3.5">
+                                {(atsAudit.cons || []).map((c, i) => (
+                                  <li key={i}>{c}</li>
+                                ))}
+                              </ul>
                             </div>
                           </div>
                         )}
 
-                        {/* Pros & Cons */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
-                          <div className="p-2.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-800/50 space-y-1">
-                            <p className="font-bold text-emerald-800 dark:text-emerald-300">Pros</p>
-                            <ul className="space-y-1 text-slate-700 dark:text-slate-300 list-disc pl-3.5">
-                              {(atsAudit.pros || []).map((p, i) => (
-                                <li key={i}>{p}</li>
-                              ))}
-                            </ul>
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-rose-50/70 dark:bg-rose-950/25 border border-rose-200/70 dark:border-rose-800/50 space-y-1">
-                            <p className="font-bold text-rose-800 dark:text-rose-300">Cons &amp; Red Flags</p>
-                            <ul className="space-y-1 text-slate-700 dark:text-slate-300 list-disc pl-3.5">
-                              {(atsAudit.cons || []).map((c, i) => (
-                                <li key={i}>{c}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        </div>
-
-                        {/* Top Improvements */}
-                        {atsAudit.top_improvements?.length > 0 && (
-                          <div className="text-[11px] space-y-1">
-                            <p className="font-bold text-indigo-700 dark:text-indigo-300">Top Improvements</p>
-                            <ol className="list-decimal pl-4 space-y-1 text-slate-700 dark:text-slate-300">
-                              {atsAudit.top_improvements.map((imp, i) => (
-                                <li key={i}>{imp}</li>
+                        {/* Tab 3: Top Improvements */}
+                        {atsTab === "improvements" && (
+                          <div className="p-2.5 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/25 border border-indigo-200/70 dark:border-indigo-800/50 text-[11px] space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="font-bold text-indigo-800 dark:text-indigo-300">Priority Action Plan</p>
+                              {atsAudit.top_improvements?.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(
+                                      atsAudit.top_improvements.map((imp, idx) => `${idx + 1}. ${imp}`).join("\n")
+                                    );
+                                    toast.success("Action plan copied!");
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700 hover:bg-indigo-50"
+                                >
+                                  <Copy className="w-2.5 h-2.5" />
+                                  Copy Plan
+                                </button>
+                              )}
+                            </div>
+                            <ol className="list-decimal pl-4 space-y-1.5 text-slate-700 dark:text-slate-300">
+                              {(atsAudit.top_improvements || []).map((imp, i) => (
+                                <li key={i} className="leading-relaxed">{imp}</li>
                               ))}
                             </ol>
                           </div>
