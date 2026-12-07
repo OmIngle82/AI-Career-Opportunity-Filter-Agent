@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import time
 import html
 import hashlib
 from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
@@ -18,13 +19,35 @@ from langchain_groq import ChatGroq
 import groq
 from groq import Groq
 
+_GEMINI_COOLDOWN_UNTIL: float = 0.0
+
+
+def _get_gemini_llm(temperature: float = 0.1) -> ChatGoogleGenerativeAI:
+    """Returns ChatGoogleGenerativeAI(max_retries=0, timeout=15) or raises immediately if in 429 cooldown."""
+    if time.time() < _GEMINI_COOLDOWN_UNTIL:
+        raise RuntimeError("Gemini in 429 cooldown — routing directly to Groq/OpenRouter")
+    return ChatGoogleGenerativeAI(
+        model="gemini-3.6-flash",
+        google_api_key=os.environ.get("GEMINI_API_KEY"),
+        temperature=temperature,
+        timeout=15.0,
+        max_retries=0,
+    )
+
+
+def _handle_gemini_error(err: Exception) -> None:
+    """Trips a 30-minute Gemini circuit breaker on 429/RESOURCE_EXHAUSTED so fallbacks are instant."""
+    global _GEMINI_COOLDOWN_UNTIL
+    msg = str(err).lower()
+    if "429" in msg or "resource_exhausted" in msg or "quota" in msg or "rate" in msg:
+        _GEMINI_COOLDOWN_UNTIL = time.time() + 1800
+        print("[Circuit Breaker] Gemini 429/quota hit — routing directly to Groq/OpenRouter for 30m.")
+
+
 def should_retry_exception(exception):
     return isinstance(exception, (ResourceExhausted, ServiceUnavailable, GoogleAPIError))
 
 def synthesize_directive(preferences: dict, resume: str) -> dict:
-    api_key = os.environ.get("GEMINI_API_KEY")
-    llm = ChatGoogleGenerativeAI(model="gemini-3.6-flash", google_api_key=api_key, timeout=20.0, max_retries=1)
-    
     prompt = PromptTemplate.from_template("""
     You are an AI Persona Compiler. Synthesize the following user preferences and resume into a concise summary and a strict AI Filter Directive.
     
@@ -49,10 +72,12 @@ def synthesize_directive(preferences: dict, resume: str) -> dict:
     
     msgs = prompt.format_prompt(preferences=str(preferences), resume=resume).to_messages()
     try:
+        llm = _get_gemini_llm(temperature=0.2)
         structured_llm = llm.with_structured_output(ProfileSynthesis)
         result = structured_llm.invoke(msgs)
         return result.model_dump()
     except Exception as gemini_err:
+        _handle_gemini_error(gemini_err)
         groq_key = os.getenv("GROQ_API_KEY")
         if groq_key:
             try:
@@ -65,9 +90,6 @@ def synthesize_directive(preferences: dict, resume: str) -> dict:
         raise gemini_err
 
 def refine_directive(current_summary: list, current_directive: str, feedback: str) -> dict:
-    api_key = os.environ.get("GEMINI_API_KEY")
-    llm = ChatGoogleGenerativeAI(model="gemini-3.6-flash", google_api_key=api_key, timeout=20.0, max_retries=1)
-    
     prompt = PromptTemplate.from_template("""
     You are an AI Persona Compiler. Based on the user's new feedback, refine their current profile summary and AI filter directive.
     
@@ -92,10 +114,12 @@ def refine_directive(current_summary: list, current_directive: str, feedback: st
     
     msgs = prompt.format_prompt(summary=current_summary, directive=current_directive, feedback=feedback).to_messages()
     try:
+        llm = _get_gemini_llm(temperature=0.2)
         structured_llm = llm.with_structured_output(ProfileSynthesis)
         result = structured_llm.invoke(msgs)
         return result.model_dump()
     except Exception as gemini_err:
+        _handle_gemini_error(gemini_err)
         groq_key = os.getenv("GROQ_API_KEY")
         if groq_key:
             try:
@@ -487,13 +511,13 @@ def extract_and_evaluate_opportunities(raw_text: str, link_dict: str, profile: d
         source_name=source_name
     )
     
-    # 1. Initialize Primary LLM and bind structured output
-    primary_llm = ChatGoogleGenerativeAI(
-        model="gemini-3.6-flash",
-        google_api_key=os.environ.get("GEMINI_API_KEY"),
-        temperature=0.1,
-    )
-    primary_structured = primary_llm.with_structured_output(OpportunityEvaluations)
+    # 1. Initialize Primary LLM (skip if in 429 cooldown) and Fallbacks
+    primary_structured = None
+    try:
+        primary_llm = _get_gemini_llm(temperature=0.1)
+        primary_structured = primary_llm.with_structured_output(OpportunityEvaluations)
+    except Exception as e:
+        print(f"[Primary LLM Skipped] {e}")
 
     # 2. Initialize Fallback LLMs and bind structured output
     fallbacks_structured = []
@@ -505,6 +529,8 @@ def extract_and_evaluate_opportunities(raw_text: str, link_dict: str, profile: d
                 model="openai/gpt-oss-120b",
                 api_key=groq_key,
                 temperature=0.1,
+                timeout=15.0,
+                max_retries=1,
             )
             fallbacks_structured.append(groq_llm.with_structured_output(OpportunityEvaluations))
         except Exception as e:
@@ -513,11 +539,14 @@ def extract_and_evaluate_opportunities(raw_text: str, link_dict: str, profile: d
         print("[Warning] GROQ_API_KEY not found in environment. No fallbacks available.")
 
     try:
+        if primary_structured is None:
+            raise RuntimeError("Primary Gemini in cooldown")
         # 1. Try Gemini
         result = primary_structured.invoke(prompt_value.to_messages())
         guarded = [apply_student_eligibility_and_scam_guards(j, profile, raw_text) for j in result.jobs]
         return [j for j in guarded if not is_expired_deadline(j.application_deadline)]
     except Exception as primary_e:
+        _handle_gemini_error(primary_e)
         groq_failed_err = None
         if fallbacks_structured:
             print(f"[Fallback] Gemini hit an error (likely rate limit). Truncating text and routing to Groq...")
@@ -672,10 +701,11 @@ Target Opportunity:
 """
 
     try:
-        llm = ChatGoogleGenerativeAI(model="gemini-3.6-flash", google_api_key=api_key, temperature=0.3)
+        llm = _get_gemini_llm(temperature=0.3)
         res = llm.invoke(prompt)
         return _extract_llm_text(res.content)
     except Exception as gemini_err:
+        _handle_gemini_error(gemini_err)
         print(f"[Cold Outreach] Gemini call failed ({gemini_err}), falling back to Groq...")
         if groq_key:
             try:
@@ -707,10 +737,11 @@ def generate_followup_message(opportunity: dict, profile: dict) -> str:
     )
 
     try:
-        llm = ChatGoogleGenerativeAI(model="gemini-3.6-flash", google_api_key=api_key, temperature=0.4)
+        llm = _get_gemini_llm(temperature=0.4)
         res = llm.invoke(prompt)
         return _extract_llm_text(res.content)
     except Exception as gemini_err:
+        _handle_gemini_error(gemini_err)
         print(f"[Follow-Up Draft] Gemini failed ({gemini_err}), falling back to Groq...")
         if groq_key:
             try:
@@ -756,11 +787,12 @@ If Category is 'Job'/'Internship'/'Hackathon', focus on resume keywords, DSA/sys
 """
 
     try:
-        llm = ChatGoogleGenerativeAI(model="gemini-3.6-flash", google_api_key=api_key, temperature=0.2)
+        llm = _get_gemini_llm(temperature=0.2)
         structured = llm.with_structured_output(PrepAnalysis)
         res = structured.invoke(prompt)
         return res.model_dump()
     except Exception as gemini_err:
+        _handle_gemini_error(gemini_err)
         print(f"[Prep Analysis] Gemini failed ({gemini_err}), falling back to Groq...")
         if groq_key:
             try:
@@ -1055,10 +1087,11 @@ def audit_resume_ats(resume_text: str, profile: dict) -> dict:
     )
 
     try:
-        llm = ChatGoogleGenerativeAI(model="gemini-3.6-flash", google_api_key=api_key, temperature=0.2)
+        llm = _get_gemini_llm(temperature=0.2)
         structured = llm.with_structured_output(ResumeAtsAudit)
         res = structured.invoke(prompt).model_dump()
     except Exception as gemini_err:
+        _handle_gemini_error(gemini_err)
         print(f"[ATS Audit] Gemini failed ({gemini_err}), falling back to Groq...")
         res = None
         if groq_key:
@@ -1102,11 +1135,12 @@ def generate_tailored_bullets(opportunity: dict, profile: dict) -> list[str]:
     )
 
     try:
-        llm = ChatGoogleGenerativeAI(model="gemini-3.6-flash", google_api_key=api_key, temperature=0.2)
+        llm = _get_gemini_llm(temperature=0.2)
         structured = llm.with_structured_output(TailoredBullets)
         res = structured.invoke(prompt)
         return [b.strip() for b in (res.bullets or []) if b and b.strip()][:2]
     except Exception as gemini_err:
+        _handle_gemini_error(gemini_err)
         print(f"[Tailor Bullets] Gemini failed ({gemini_err}), falling back to Groq...")
         if groq_key:
             try:
