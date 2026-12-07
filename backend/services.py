@@ -58,6 +58,7 @@ def _call_groq_structured(prompt_text: str, schema_cls: type[BaseModel], tempera
         model="openai/gpt-oss-120b",
         api_key=groq_key,
         temperature=temperature,
+        max_tokens=2048,
         timeout=15.0,
         max_retries=0,
     )
@@ -632,6 +633,7 @@ def _call_openrouter_text(prompt: str, temperature: float = 0.3) -> str:
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": temperature,
+            "max_tokens": 2048,
         },
         timeout=15.0,
     )
