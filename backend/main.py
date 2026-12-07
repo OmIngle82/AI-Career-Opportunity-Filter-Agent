@@ -20,6 +20,7 @@ from services import (
     generate_prep_analysis,
     generate_tailored_bullets,
     prepare_resume_tracks,
+    audit_resume_ats,
     is_expired_deadline,
     capture_manual_opportunity,
 )
@@ -1171,6 +1172,7 @@ def get_profile(current_user_id: str = Depends(get_current_user)):
             "quiet_hours_enabled": bool(profile.get("quiet_hours_enabled", False)),
             "quiet_hours_start": profile.get("quiet_hours_start") or "23:00",
             "quiet_hours_end": profile.get("quiet_hours_end") or "07:00",
+            "resume_ats_audit": profile.get("resume_ats_audit"),
             "summary": []
         }
     return {
@@ -1189,6 +1191,7 @@ def get_profile(current_user_id: str = Depends(get_current_user)):
         "quiet_hours_enabled": False,
         "quiet_hours_start": "23:00",
         "quiet_hours_end": "07:00",
+        "resume_ats_audit": None,
     }
 
 class SynthesizeInput(BaseModel):
@@ -1293,6 +1296,54 @@ async def test_telegram_alert(
     if not msg_id:
         raise HTTPException(status_code=502, detail="Could not deliver test message via Telegram Bot API.")
     return {"ok": True, "message": "Test Telegram alert sent!", "message_id": msg_id}
+
+class ResumeAuditRequest(BaseModel):
+    resume_text: Optional[str] = None
+    force_refresh: bool = False
+
+@app.post("/profile/resume-audit")
+def run_profile_resume_audit(
+    input_data: ResumeAuditRequest = Body(default_factory=ResumeAuditRequest),
+    current_user_id: str = Depends(get_current_user),
+):
+    """Checks the user's uploaded resume against ATS guidelines & rules and caches feedback."""
+    import hashlib
+    supabase = get_db()
+    res = supabase.table('user_profiles').select('*').eq('user_id', current_user_id).execute()
+    profile = res.data[0] if res.data else {}
+
+    resume_text = (
+        input_data.resume_text
+        or profile.get('raw_resume_text')
+        or profile.get('resume_text')
+        or ""
+    ).strip()
+
+    if not resume_text:
+        raise HTTPException(status_code=400, detail="Please upload or save your resume first.")
+
+    current_hash = hashlib.sha256(resume_text.encode("utf-8", errors="ignore")).hexdigest()[:16]
+    cached_audit = profile.get('resume_ats_audit')
+    if (
+        not input_data.force_refresh
+        and isinstance(cached_audit, dict)
+        and cached_audit.get('resume_hash') == current_hash
+    ):
+        return {"audit": cached_audit, "cached": True}
+
+    try:
+        audit = audit_resume_ats(resume_text, profile)
+        update_payload = {'resume_ats_audit': audit}
+        if input_data.resume_text and input_data.resume_text.strip():
+            update_payload['raw_resume_text'] = resume_text
+        if res.data:
+            supabase.table('user_profiles').update(update_payload).eq('user_id', current_user_id).execute()
+        else:
+            update_payload['user_id'] = current_user_id
+            supabase.table('user_profiles').insert(update_payload).execute()
+        return {"audit": audit, "cached": False}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to audit resume: {str(e)}")
 
 # Legacy endpoints (can be kept or removed, but keeping them to not break old UI if needed)
 @app.post("/profile")

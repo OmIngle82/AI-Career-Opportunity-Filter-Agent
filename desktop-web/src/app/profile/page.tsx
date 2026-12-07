@@ -2,8 +2,8 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { UploadCloud, Bot, Loader2, Sparkles, Check, Send, ArrowLeft, LogOut, GraduationCap, Briefcase, Bell, FileText, Save, X, Plus, ShieldBan, Moon, Trash2 } from "lucide-react";
-import { apiFetch, ResumeTrack, sendTestTelegramAlert } from "@/lib/api";
+import { UploadCloud, Bot, Loader2, Sparkles, Check, Send, ArrowLeft, LogOut, GraduationCap, Briefcase, Bell, FileText, Save, X, Plus, ShieldBan, Moon, Trash2, ShieldCheck, CheckCircle2, AlertTriangle, XCircle, RefreshCw } from "lucide-react";
+import { apiFetch, ResumeAtsAudit, ResumeTrack, runResumeAtsAudit, sendTestTelegramAlert } from "@/lib/api";
 import { useAuth } from "@/lib/AuthContext";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { toast } from "sonner";
@@ -32,6 +32,8 @@ export default function ProfilePage() {
   const [quietHoursStart, setQuietHoursStart] = useState("23:00");
   const [quietHoursEnd, setQuietHoursEnd] = useState("07:00");
   const [rawResumeText, setRawResumeText] = useState("");
+  const [atsAudit, setAtsAudit] = useState<ResumeAtsAudit | null>(null);
+  const [isAuditing, setIsAuditing] = useState(false);
   
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -74,6 +76,9 @@ export default function ProfilePage() {
         setQuietHoursStart(data.quiet_hours_start || "23:00");
         setQuietHoursEnd(data.quiet_hours_end || "07:00");
         setRawResumeText(data.raw_resume_text || "");
+        if (data.resume_ats_audit) {
+          setAtsAudit(data.resume_ats_audit);
+        }
         if (data.ai_filter_directive) {
           setSynthesis({ summary: data.summary, directive: data.ai_filter_directive });
         }
@@ -269,6 +274,24 @@ export default function ProfilePage() {
       toast.error(msg);
     } finally {
       setIsTestingTelegram(false);
+    }
+  };
+
+  const handleRunAtsAudit = async (forceRefresh = false) => {
+    if (!rawResumeText.trim()) {
+      toast.error("Upload your PDF resume first.");
+      return;
+    }
+    setIsAuditing(true);
+    try {
+      const res = await runResumeAtsAudit(rawResumeText, forceRefresh);
+      setAtsAudit(res.audit);
+      toast.success(res.cached ? "Loaded cached ATS Resume Audit" : `ATS Audit complete: ${res.audit.ats_score}/100`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Could not audit resume";
+      toast.error(msg);
+    } finally {
+      setIsAuditing(false);
     }
   };
 
@@ -587,10 +610,113 @@ export default function ProfilePage() {
               </div>
 
               {rawResumeText && (
-                <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
-                  <p className="text-[11px] font-semibold text-indigo-500 mb-1.5 uppercase tracking-wider">Extracted Resume Text</p>
-                  <div className="h-28 overflow-y-auto text-[11px] text-slate-600 dark:text-slate-400 font-mono whitespace-pre-wrap pr-2">
-                    {rawResumeText}
+                <div className="space-y-3">
+                  <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
+                    <p className="text-[11px] font-semibold text-indigo-500 mb-1.5 uppercase tracking-wider">Extracted Resume Text</p>
+                    <div className="h-28 overflow-y-auto text-[11px] text-slate-600 dark:text-slate-400 font-mono whitespace-pre-wrap pr-2">
+                      {rawResumeText}
+                    </div>
+                  </div>
+
+                  {/* ATS Resume Audit Trigger & Report */}
+                  <div className="p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/70 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+                        <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">ATS Resume Audit</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRunAtsAudit(Boolean(atsAudit))}
+                        disabled={isAuditing}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-50"
+                      >
+                        {isAuditing ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : atsAudit ? (
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isAuditing ? "Auditing..." : atsAudit ? "Re-run Audit" : "Check ATS Score"}</span>
+                      </button>
+                    </div>
+
+                    {atsAudit && (
+                      <div className="space-y-3 pt-2 border-t border-slate-200/80 dark:border-slate-700/60">
+                        {/* Score & Verdict */}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span
+                            className={`px-2.5 py-1 rounded-lg text-xs font-extrabold border ${
+                              atsAudit.ats_score >= 75
+                                ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
+                                : atsAudit.ats_score >= 55
+                                  ? "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+                                  : "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800"
+                            }`}
+                          >
+                            ATS Score: {atsAudit.ats_score}/100
+                          </span>
+                          <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">{atsAudit.verdict}</span>
+                        </div>
+
+                        {/* Deterministic Rule Checks */}
+                        {atsAudit.rule_checks?.length > 0 && (
+                          <div className="space-y-1.5">
+                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">ATS Guideline Checks</p>
+                            <div className="space-y-1">
+                              {atsAudit.rule_checks.map((rc, i) => (
+                                <div key={i} className="flex items-start gap-2 text-[11px]">
+                                  {rc.status === "pass" ? (
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                                  ) : rc.status === "warn" ? (
+                                    <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                                  ) : (
+                                    <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+                                  )}
+                                  <div className="min-w-0">
+                                    <span className="font-semibold text-slate-800 dark:text-slate-200">{rc.rule}: </span>
+                                    <span className="text-slate-600 dark:text-slate-400">{rc.detail}</span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Pros & Cons */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
+                          <div className="p-2.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-800/50 space-y-1">
+                            <p className="font-bold text-emerald-800 dark:text-emerald-300">Pros</p>
+                            <ul className="space-y-1 text-slate-700 dark:text-slate-300 list-disc pl-3.5">
+                              {(atsAudit.pros || []).map((p, i) => (
+                                <li key={i}>{p}</li>
+                              ))}
+                            </ul>
+                          </div>
+                          <div className="p-2.5 rounded-lg bg-rose-50/70 dark:bg-rose-950/25 border border-rose-200/70 dark:border-rose-800/50 space-y-1">
+                            <p className="font-bold text-rose-800 dark:text-rose-300">Cons &amp; Red Flags</p>
+                            <ul className="space-y-1 text-slate-700 dark:text-slate-300 list-disc pl-3.5">
+                              {(atsAudit.cons || []).map((c, i) => (
+                                <li key={i}>{c}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        </div>
+
+                        {/* Top Improvements */}
+                        {atsAudit.top_improvements?.length > 0 && (
+                          <div className="text-[11px] space-y-1">
+                            <p className="font-bold text-indigo-700 dark:text-indigo-300">Top Improvements</p>
+                            <ol className="list-decimal pl-4 space-y-1 text-slate-700 dark:text-slate-300">
+                              {atsAudit.top_improvements.map((imp, i) => (
+                                <li key={i}>{imp}</li>
+                              ))}
+                            </ol>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

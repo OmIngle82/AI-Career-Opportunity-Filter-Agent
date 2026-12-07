@@ -38,6 +38,7 @@ CREATE TABLE user_profiles (
     quiet_hours_enabled BOOLEAN DEFAULT FALSE,
     quiet_hours_start TEXT DEFAULT '23:00',
     quiet_hours_end TEXT DEFAULT '07:00',
+    resume_ats_audit JSONB,
     
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
@@ -158,4 +159,5 @@ ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS resume_tracks JSONB DE
 ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS quiet_hours_enabled BOOLEAN DEFAULT FALSE;
 ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS quiet_hours_start TEXT DEFAULT '23:00';
 ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS quiet_hours_end TEXT DEFAULT '07:00';
+ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS resume_ats_audit JSONB;
 ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS matched_resume_track TEXT;

@@ -846,6 +846,138 @@ class TailoredBullets(BaseModel):
     bullets: list[str] = Field(description="Exactly 2 concise, ATS-friendly resume bullet points.")
 
 
+class ResumeAtsAudit(BaseModel):
+    ats_score: int = Field(description="Overall ATS readiness score from 0 to 100.")
+    verdict: str = Field(description="Short 2-4 word verdict, e.g. 'Strong ATS Readiness' or 'Needs Quantification'.")
+    pros: list[str] = Field(description="3 to 4 concrete strengths of the resume against ATS & recruiter standards.")
+    cons: list[str] = Field(description="3 to 4 concrete weaknesses, formatting risks, or ATS red flags.")
+    missing_sections: list[str] = Field(description="Important missing sections or elements (empty list if none).")
+    top_improvements: list[str] = Field(description="3 to 4 specific, actionable improvements referencing the candidate's actual resume.")
+
+
+_ACTION_VERBS = (
+    "built", "engineered", "designed", "optimized", "implemented", "automated",
+    "deployed", "reduced", "improved", "developed", "architected", "led",
+    "created", "integrated", "scaled", "migrated", "tested", "launched",
+)
+
+
+def compute_resume_rule_checks(resume_text: str) -> list[dict]:
+    """Runs deterministic ATS guideline checks on extracted resume text."""
+    text = (resume_text or "").strip()
+    lower = text.lower()
+    words = text.split()
+    word_count = len(words)
+
+    # 1. Contact & Links
+    has_email = bool(re.search(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", text))
+    has_phone = bool(re.search(r"(\+?\d[\d\s\-]{8,14}\d)", text))
+    has_links = any(k in lower for k in ("github.com", "linkedin.com", "portfolio", "http://", "https://"))
+    if has_email and has_phone and has_links:
+        contact_status, contact_detail = "pass", "Email, phone, and profile links detected"
+    elif has_email and (has_phone or has_links):
+        contact_status, contact_detail = "warn", "Add missing GitHub/LinkedIn or phone number"
+    else:
+        contact_status, contact_detail = "fail", "Missing standard contact info (email/phone/links)"
+
+    # 2. Standard ATS Sections
+    has_edu = any(k in lower for k in ("education", "b.e", "b.tech", "bachelor", "university", "college", "cgpa", "gpa"))
+    has_exp = any(k in lower for k in ("experience", "internship", "intern", "projects", "project"))
+    has_skills = any(k in lower for k in ("skills", "technical skills", "technologies", "languages", "frameworks"))
+    sec_count = sum([has_edu, has_exp, has_skills])
+    if sec_count == 3:
+        sec_status, sec_detail = "pass", "Education, Projects/Experience, and Skills sections found"
+    elif sec_count >= 2:
+        sec_status, sec_detail = "warn", "One standard section heading (Education/Projects/Skills) looks weak or missing"
+    else:
+        sec_status, sec_detail = "fail", "Missing clear ATS section headings (Education, Experience/Projects, Skills)"
+
+    # 3. Quantified Impact
+    metrics = re.findall(r"\b\d+(?:\.\d+)?\s*(?:%|x|\+|ms|s|sec|users|k|m|lpa|inr|hours|hrs)\b", lower)
+    if len(metrics) >= 3:
+        impact_status, impact_detail = "pass", f"{len(metrics)} quantified metrics found (great for ATS/recruiters)"
+    elif len(metrics) >= 1:
+        impact_status, impact_detail = "warn", f"Only {len(metrics)} metric(s) found — aim for 3+ quantified outcomes"
+    else:
+        impact_status, impact_detail = "fail", "No quantified metrics (%, ms, users, x speedup) detected"
+
+    # 4. Action Verbs
+    verb_hits = [v for v in _ACTION_VERBS if re.search(rf"\b{v}\b", lower)]
+    if len(verb_hits) >= 4:
+        verb_status, verb_detail = "pass", f"Strong engineering action verbs ({', '.join(verb_hits[:4])})"
+    elif len(verb_hits) >= 2:
+        verb_status, verb_detail = "warn", "Use stronger action verbs (Built, Engineered, Optimized, Reduced)"
+    else:
+        verb_status, verb_detail = "fail", "Too few action verbs — start bullets with impact verbs"
+
+    # 5. Length & Readability
+    if 220 <= word_count <= 750:
+        len_status, len_detail = "pass", f"Optimal fresher/student length ({word_count} words)"
+    elif 120 <= word_count < 220 or 750 < word_count <= 950:
+        len_status, len_detail = "warn", f"{word_count} words — ideal ATS target is 250–700 words (1 page)"
+    else:
+        len_status, len_detail = "fail", f"{word_count} words — too {'short' if word_count < 120 else 'long'} for standard 1-page ATS"
+
+    return [
+        {"rule": "Contact & Links", "status": contact_status, "detail": contact_detail},
+        {"rule": "Standard ATS Sections", "status": sec_status, "detail": sec_detail},
+        {"rule": "Quantified Impact", "status": impact_status, "detail": impact_detail},
+        {"rule": "Action Verbs", "status": verb_status, "detail": verb_detail},
+        {"rule": "Length & Density", "status": len_status, "detail": len_detail},
+    ]
+
+
+def audit_resume_ats(resume_text: str, profile: dict) -> dict:
+    """
+    Audits the uploaded resume against deterministic ATS rules + Gemini/Groq qualitative review.
+    Returns ats_score, verdict, pros, cons, missing_sections, top_improvements, rule_checks, resume_hash.
+    """
+    text = (resume_text or "").strip()
+    if not text:
+        raise ValueError("Resume text is empty.")
+
+    rule_checks = compute_resume_rule_checks(text)
+    resume_hash = hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()[:16]
+
+    api_key = os.environ.get("GEMINI_API_KEY")
+    groq_key = os.getenv("GROQ_API_KEY")
+    form_prefs = profile.get("form_preferences") or {}
+    target_roles = form_prefs.get("roles") or "Software Engineer / Intern"
+    degree = profile.get("degree_branch") or "B.E. / B.Tech"
+
+    rules_summary = "\n".join(f"- {r['rule']}: {r['status'].upper()} ({r['detail']})" for r in rule_checks)
+
+    prompt = (
+        f"You are an expert ATS (Applicant Tracking System) & technical recruiter reviewing a candidate's resume.\n"
+        f"Target Roles: {target_roles} | Degree: {degree}\n\n"
+        f"Deterministic ATS Rule Checks:\n{rules_summary}\n\n"
+        f"Resume Text:\n{text[:4500]}\n\n"
+        f"Provide:\n"
+        f"1. Realistic ats_score (0-100) grounded in the rule checks and content quality.\n"
+        f"2. Short verdict.\n"
+        f"3. 3-4 specific pros (what works well).\n"
+        f"4. 3-4 specific cons (weak bullets, missing metrics, formatting/keyword gaps).\n"
+        f"5. missing_sections (list any missing standard elements).\n"
+        f"6. 3-4 concrete top_improvements referencing their actual projects/skills."
+    )
+
+    try:
+        llm = ChatGoogleGenerativeAI(model="gemini-3.6-flash", google_api_key=api_key, temperature=0.2)
+        structured = llm.with_structured_output(ResumeAtsAudit)
+        res = structured.invoke(prompt).model_dump()
+    except Exception as gemini_err:
+        print(f"[ATS Audit] Gemini failed ({gemini_err}), falling back to Groq...")
+        if not groq_key:
+            raise gemini_err
+        groq_llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.2)
+        structured_groq = groq_llm.with_structured_output(ResumeAtsAudit)
+        res = structured_groq.invoke(prompt).model_dump()
+
+    res["rule_checks"] = rule_checks
+    res["resume_hash"] = resume_hash
+    return res
+
+
 def generate_tailored_bullets(opportunity: dict, profile: dict) -> list[str]:
     """
     Rewrites 2 concise, ATS-friendly resume bullets from the user's real resume context

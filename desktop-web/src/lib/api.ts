@@ -299,3 +299,39 @@ export async function fetchOpportunitiesInsights(): Promise<OpportunitiesInsight
   if (!res.ok) throw new Error("Failed to fetch insights");
   return res.json();
 }
+
+export interface ResumeRuleCheck {
+  rule: string;
+  status: "pass" | "warn" | "fail";
+  detail: string;
+}
+
+export interface ResumeAtsAudit {
+  ats_score: number;
+  verdict: string;
+  pros: string[];
+  cons: string[];
+  missing_sections: string[];
+  top_improvements: string[];
+  rule_checks: ResumeRuleCheck[];
+  resume_hash?: string;
+}
+
+export async function runResumeAtsAudit(
+  resumeText?: string,
+  forceRefresh = false
+): Promise<{ audit: ResumeAtsAudit; cached: boolean }> {
+  const res = await apiFetch(`/profile/resume-audit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      resume_text: resumeText || undefined,
+      force_refresh: forceRefresh,
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Failed to audit resume");
+  }
+  return res.json();
+}
