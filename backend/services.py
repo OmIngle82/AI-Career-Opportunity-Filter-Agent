@@ -48,9 +48,22 @@ def synthesize_directive(preferences: dict, resume: str) -> dict:
        6. **Proactive Exam & Government Tracking:** (Actively detect, score, and flag official notifications, registration windows, and application deadlines for target exams. Strongly boost technical vacancies, IT officer posts, and engineering roles from government, PSU, and public sector portals that align with the user's technical background.)
     """)
     
-    structured_llm = llm.with_structured_output(ProfileSynthesis)
-    result = structured_llm.invoke(prompt.format_prompt(preferences=str(preferences), resume=resume).to_messages())
-    return result.model_dump()
+    msgs = prompt.format_prompt(preferences=str(preferences), resume=resume).to_messages()
+    try:
+        structured_llm = llm.with_structured_output(ProfileSynthesis)
+        result = structured_llm.invoke(msgs)
+        return result.model_dump()
+    except Exception as gemini_err:
+        groq_key = os.getenv("GROQ_API_KEY")
+        if groq_key:
+            try:
+                groq_llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.2)
+                return groq_llm.with_structured_output(ProfileSynthesis).invoke(msgs).model_dump()
+            except Exception:
+                pass
+        if os.getenv("OPENROUTER_API_KEY"):
+            return _call_openrouter_structured(prompt.format(preferences=str(preferences), resume=resume), ProfileSynthesis, temperature=0.2).model_dump()
+        raise gemini_err
 
 @retry(stop=stop_after_attempt(3), wait=wait_fixed(2), retry=retry_if_exception(should_retry_exception))
 def refine_directive(current_summary: list, current_directive: str, feedback: str) -> dict:
@@ -79,9 +92,26 @@ def refine_directive(current_summary: list, current_directive: str, feedback: st
       6. **Proactive Exam & Government Tracking:**
     """)
     
-    structured_llm = llm.with_structured_output(ProfileSynthesis)
-    result = structured_llm.invoke(prompt.format_prompt(summary=current_summary, directive=current_directive, feedback=feedback).to_messages())
-    return result.model_dump()
+    msgs = prompt.format_prompt(summary=current_summary, directive=current_directive, feedback=feedback).to_messages()
+    try:
+        structured_llm = llm.with_structured_output(ProfileSynthesis)
+        result = structured_llm.invoke(msgs)
+        return result.model_dump()
+    except Exception as gemini_err:
+        groq_key = os.getenv("GROQ_API_KEY")
+        if groq_key:
+            try:
+                groq_llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.2)
+                return groq_llm.with_structured_output(ProfileSynthesis).invoke(msgs).model_dump()
+            except Exception:
+                pass
+        if os.getenv("OPENROUTER_API_KEY"):
+            return _call_openrouter_structured(
+                prompt.format(summary=current_summary, directive=current_directive, feedback=feedback),
+                ProfileSynthesis,
+                temperature=0.2,
+            ).model_dump()
+        raise gemini_err
 
 SCAM_FEE_PATTERNS = [
     r'registration\s+fee\s+for\s+(job|internship|interview|offer)',
@@ -490,33 +520,44 @@ def extract_and_evaluate_opportunities(raw_text: str, link_dict: str, profile: d
         guarded = [apply_student_eligibility_and_scam_guards(j, profile, raw_text) for j in result.jobs]
         return [j for j in guarded if not is_expired_deadline(j.application_deadline)]
     except Exception as primary_e:
-        if not fallbacks_structured:
-            raise primary_e
-            
-        print(f"[Fallback] Gemini hit an error (likely rate limit). Truncating text and routing to Groq...")
-        
-        # 2. Rebuild the prompt specifically for Groq with tighter truncation (~8k tokens)
-        groq_prompt_value = evaluation_prompt.format_prompt(
-            student_context=student_context,
-            directive=ai_directive or "No strict directive available.",
-            schedule=schedule_str,
-            raw_text=raw_text[:12000],
-            link_dict=link_dict[:8000],
-            source_url=source_url,
-            source_name=source_name
-        )
-        
-        try:
-            # 3. Try Groq
-            groq_result = fallbacks_structured[0].invoke(groq_prompt_value.to_messages())
-            guarded = [apply_student_eligibility_and_scam_guards(j, profile, raw_text) for j in groq_result.jobs]
+        groq_failed_err = None
+        if fallbacks_structured:
+            print(f"[Fallback] Gemini hit an error (likely rate limit). Truncating text and routing to Groq...")
+            groq_prompt_value = evaluation_prompt.format_prompt(
+                student_context=student_context,
+                directive=ai_directive or "No strict directive available.",
+                schedule=schedule_str,
+                raw_text=raw_text[:12000],
+                link_dict=link_dict[:8000],
+                source_url=source_url,
+                source_name=source_name
+            )
+            try:
+                groq_result = fallbacks_structured[0].invoke(groq_prompt_value.to_messages())
+                guarded = [apply_student_eligibility_and_scam_guards(j, profile, raw_text) for j in groq_result.jobs]
+                return [j for j in guarded if not is_expired_deadline(j.application_deadline)]
+            except groq.BadRequestError:
+                print("[Warning] Groq refused tool call (likely 0 jobs found)")
+                return []
+            except Exception as groq_e:
+                groq_failed_err = groq_e
+                print(f"[Fallback] Groq failed ({groq_e}), trying OpenRouter...")
+
+        if os.getenv("OPENROUTER_API_KEY"):
+            or_prompt = evaluation_prompt.format(
+                student_context=student_context,
+                directive=ai_directive or "No strict directive available.",
+                schedule=schedule_str,
+                raw_text=raw_text[:12000],
+                link_dict=link_dict[:8000],
+                source_url=source_url,
+                source_name=source_name
+            )
+            or_result = _call_openrouter_structured(or_prompt, OpportunityEvaluations, temperature=0.1)
+            guarded = [apply_student_eligibility_and_scam_guards(j, profile, raw_text) for j in or_result.jobs]
             return [j for j in guarded if not is_expired_deadline(j.application_deadline)]
-        except groq.BadRequestError as bad_req_e:
-            print("[Warning] Groq refused tool call (likely 0 jobs found)")
-            return []
-        except Exception as groq_e:
-            print(f"\n[CRITICAL GROQ ERROR] Fallback failed: {str(groq_e)}\n")
-            raise groq_e # Raise the actual Groq error so it's visible in the console
+
+        raise groq_failed_err or primary_e
 
 def _extract_llm_text(content) -> str:
     if isinstance(content, str):
@@ -530,6 +571,45 @@ def _extract_llm_text(content) -> str:
                 parts.append(p['text'])
         return "".join(parts).strip()
     return str(content).strip()
+
+
+def _call_openrouter_text(prompt: str, temperature: float = 0.3) -> str:
+    """Calls OpenRouter OpenAI-compatible Chat Completions API as 3rd-tier fallback."""
+    or_key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
+    if not or_key:
+        raise RuntimeError("OPENROUTER_API_KEY not configured")
+    model = os.getenv("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
+    resp = httpx.post(
+        "https://openrouter.ai/api/v1/chat/completions",
+        headers={
+            "Authorization": f"Bearer {or_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://ai-career-opportunity-filter-agent.onrender.com",
+            "X-Title": "AI Career Opportunity Filter",
+        },
+        json={
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": temperature,
+        },
+        timeout=25.0,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    return (data["choices"][0]["message"]["content"] or "").strip()
+
+
+def _call_openrouter_structured(prompt: str, schema_cls: type[BaseModel], temperature: float = 0.1):
+    """Calls OpenRouter and parses JSON into the target Pydantic schema."""
+    schema_json = json.dumps(schema_cls.model_json_schema())
+    structured_prompt = (
+        f"{prompt}\n\n"
+        f"CRITICAL OUTPUT INSTRUCTION: Return ONLY a valid JSON object matching this exact JSON schema "
+        f"(no markdown fences, no commentary):\n{schema_json}"
+    )
+    raw = _call_openrouter_text(structured_prompt, temperature=temperature)
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE | re.DOTALL).strip()
+    return schema_cls.model_validate_json(cleaned)
 
 def generate_cold_outreach(opportunity: dict, profile: dict, tone: str = "linkedin_dm") -> str:
     """
@@ -600,9 +680,14 @@ Target Opportunity:
     except Exception as gemini_err:
         print(f"[Cold Outreach] Gemini call failed ({gemini_err}), falling back to Groq...")
         if groq_key:
-            groq_llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.3)
-            res = groq_llm.invoke(prompt)
-            return _extract_llm_text(res.content)
+            try:
+                groq_llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.3)
+                res = groq_llm.invoke(prompt)
+                return _extract_llm_text(res.content)
+            except Exception as groq_err:
+                print(f"[Cold Outreach] Groq failed ({groq_err}), falling back to OpenRouter...")
+        if os.getenv("OPENROUTER_API_KEY"):
+            return _call_openrouter_text(prompt, temperature=0.3)
         raise gemini_err
 
 
@@ -630,9 +715,14 @@ def generate_followup_message(opportunity: dict, profile: dict) -> str:
     except Exception as gemini_err:
         print(f"[Follow-Up Draft] Gemini failed ({gemini_err}), falling back to Groq...")
         if groq_key:
-            groq_llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.4)
-            res = groq_llm.invoke(prompt)
-            return _extract_llm_text(res.content)
+            try:
+                groq_llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.4)
+                res = groq_llm.invoke(prompt)
+                return _extract_llm_text(res.content)
+            except Exception as groq_err:
+                print(f"[Follow-Up Draft] Groq failed ({groq_err}), falling back to OpenRouter...")
+        if os.getenv("OPENROUTER_API_KEY"):
+            return _call_openrouter_text(prompt, temperature=0.4)
         raise gemini_err
 
 def generate_prep_analysis(opportunity: dict, profile: dict) -> dict:
@@ -675,10 +765,15 @@ If Category is 'Job'/'Internship'/'Hackathon', focus on resume keywords, DSA/sys
     except Exception as gemini_err:
         print(f"[Prep Analysis] Gemini failed ({gemini_err}), falling back to Groq...")
         if groq_key:
-            groq_llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.2)
-            structured_groq = groq_llm.with_structured_output(PrepAnalysis)
-            res = structured_groq.invoke(prompt)
-            return res.model_dump()
+            try:
+                groq_llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.2)
+                structured_groq = groq_llm.with_structured_output(PrepAnalysis)
+                res = structured_groq.invoke(prompt)
+                return res.model_dump()
+            except Exception as groq_err:
+                print(f"[Prep Analysis] Groq failed ({groq_err}), falling back to OpenRouter...")
+        if os.getenv("OPENROUTER_API_KEY"):
+            return _call_openrouter_structured(prompt, PrepAnalysis, temperature=0.2).model_dump()
         raise gemini_err
 
 
@@ -967,11 +1062,19 @@ def audit_resume_ats(resume_text: str, profile: dict) -> dict:
         res = structured.invoke(prompt).model_dump()
     except Exception as gemini_err:
         print(f"[ATS Audit] Gemini failed ({gemini_err}), falling back to Groq...")
-        if not groq_key:
-            raise gemini_err
-        groq_llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.2)
-        structured_groq = groq_llm.with_structured_output(ResumeAtsAudit)
-        res = structured_groq.invoke(prompt).model_dump()
+        res = None
+        if groq_key:
+            try:
+                groq_llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.2)
+                structured_groq = groq_llm.with_structured_output(ResumeAtsAudit)
+                res = structured_groq.invoke(prompt).model_dump()
+            except Exception as groq_err:
+                print(f"[ATS Audit] Groq failed ({groq_err}), falling back to OpenRouter...")
+        if res is None:
+            if os.getenv("OPENROUTER_API_KEY"):
+                res = _call_openrouter_structured(prompt, ResumeAtsAudit, temperature=0.2).model_dump()
+            else:
+                raise gemini_err
 
     res["rule_checks"] = rule_checks
     res["resume_hash"] = resume_hash
@@ -1008,8 +1111,14 @@ def generate_tailored_bullets(opportunity: dict, profile: dict) -> list[str]:
     except Exception as gemini_err:
         print(f"[Tailor Bullets] Gemini failed ({gemini_err}), falling back to Groq...")
         if groq_key:
-            groq_llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.2)
-            structured_groq = groq_llm.with_structured_output(TailoredBullets)
-            res = structured_groq.invoke(prompt)
+            try:
+                groq_llm = ChatGroq(model="openai/gpt-oss-120b", api_key=groq_key, temperature=0.2)
+                structured_groq = groq_llm.with_structured_output(TailoredBullets)
+                res = structured_groq.invoke(prompt)
+                return [b.strip() for b in (res.bullets or []) if b and b.strip()][:2]
+            except Exception as groq_err:
+                print(f"[Tailor Bullets] Groq failed ({groq_err}), falling back to OpenRouter...")
+        if os.getenv("OPENROUTER_API_KEY"):
+            res = _call_openrouter_structured(prompt, TailoredBullets, temperature=0.2)
             return [b.strip() for b in (res.bullets or []) if b and b.strip()][:2]
         raise gemini_err
