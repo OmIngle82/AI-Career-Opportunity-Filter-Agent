@@ -1369,8 +1369,21 @@ async def upload_resume(file: UploadFile = File(...), current_user_id: str = Dep
         content = await file.read()
         doc = fitz.open(stream=content, filetype="pdf")
         text = ""
+        embedded_links = []
+        seen_uris = set()
         for page in doc:
             text += page.get_text()
+            for link in page.get_links():
+                uri = (link.get("uri") or "").strip()
+                if uri and uri.startswith(("http://", "https://", "mailto:")) and uri not in seen_uris:
+                    seen_uris.add(uri)
+                    embedded_links.append(uri)
+        doc.close()
+
+        extracted = text.strip()
+        missing_uris = [u for u in embedded_links if u.lower() not in extracted.lower()]
+        if missing_uris:
+            extracted = f"{extracted}\n\nEmbedded Links:\n" + "\n".join(missing_uris)
             
         # Update user profile with extracted text
         supabase = get_db()
@@ -1378,14 +1391,14 @@ async def upload_resume(file: UploadFile = File(...), current_user_id: str = Dep
         
         if res.data:
             supabase.table('user_profiles').update({
-                'resume_text': text.strip()
+                'resume_text': extracted
             }).eq('user_id', current_user_id).execute()
         else:
             supabase.table('user_profiles').insert({
                 'user_id': current_user_id,
-                'resume_text': text.strip()
+                'resume_text': extracted
             }).execute()
         
-        return {"message": "Resume parsed successfully", "extracted_text": text.strip()}
+        return {"message": "Resume parsed successfully", "extracted_text": extracted}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

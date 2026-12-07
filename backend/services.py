@@ -514,6 +514,7 @@ def extract_and_evaluate_opportunities(raw_text: str, link_dict: str, profile: d
        COMMERCIAL COURSE FILTER: If the text is promoting a commercial coaching course, mock test series, bootcamp, or tutorial, set category to 'Other' and score below 30.
        PAID-INTERNSHIP / JOB FEE SCAM FILTER: If a job or internship asks candidates to pay a registration fee, training fee, or deposit, penalize match_score below 20 and raise fraud_risk_score above 80. (EXEMPT legitimate exam fees on official .gov.in/.ac.in portals like GATE/ISRO/DRDO, which are valid 'Exam' listings).
     7. Extract 3-4 short, highly relevant tags (e.g., tech stack like 'Next.js', work mode like 'Remote', or exam name like 'GATE').
+    8. If Multiple Resume Tracks are provided in STUDENT ELIGIBILITY CONTEXT, set matched_resume_track to the EXACT name of the strongest matching track (otherwise null).
     """)
     
     prompt_value = evaluation_prompt.format_prompt(
@@ -714,6 +715,7 @@ Target Opportunity:
 - Description: {opportunity.get('description', '')[:500]}
 
 {tone_instructions}
+IMPORTANT: Never use bracketed placeholders like [Name], [Hiring Manager], or [Company]. If no recipient name is known, greet naturally (e.g., "Hi there," or "Hello team,").
 """
 
     try:
