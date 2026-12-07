@@ -99,8 +99,10 @@ async def _send_via_bot_api_http(bot_token: str, chat_id, text: str, reply_marku
                 data = resp.json()
                 if data.get("ok"):
                     return data["result"]["message_id"]
-    except Exception:
-        pass
+            else:
+                print(f"[Telegram Bot HTTP Warning] HTTP {resp.status_code}: {resp.text[:200]}")
+    except Exception as e:
+        print(f"[Telegram Bot HTTP Warning] {e}")
     return None
 
 

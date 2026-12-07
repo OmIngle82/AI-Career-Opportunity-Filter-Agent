@@ -427,7 +427,7 @@ async def lifespan(app: FastAPI):
         
     # Register Telegram Bot API Webhook on Render/cloud, or run MTProto listener locally
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
-    render_url = os.getenv("RENDER_EXTERNAL_URL")
+    render_url = os.getenv("RENDER_EXTERNAL_URL") or os.getenv("TELEGRAM_WEBHOOK_URL")
     webhook_secret = os.getenv("TELEGRAM_WEBHOOK_SECRET")
     if bot_token and render_url:
         webhook_url = f"{render_url.rstrip('/')}/telegram/webhook"
@@ -451,9 +451,10 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             print(f"[Bot Service Warning] Could not start Telegram Bot Service: {e}")
         
-    # Start Autonomous APScheduler (checks every 30 mins, 24h retention purge)
+    # Start Autonomous APScheduler (checks every 30 mins, outbox every 5 mins, 24h retention purge)
     try:
         scheduler.add_job(check_scheduler_state, 'interval', minutes=30)
+        scheduler.add_job(run_telegram_outbox_retry_sweep, 'interval', minutes=5)
         scheduler.add_job(cleanup_expired_opportunities, 'interval', hours=24, args=[30])
         scheduler.start()
         print("[Scheduler] Autonomous APScheduler started (Daily Sync, Weekly Deep Crawl & 30-Day Purge active).")
