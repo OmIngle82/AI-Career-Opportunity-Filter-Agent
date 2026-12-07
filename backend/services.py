@@ -578,7 +578,7 @@ def _call_openrouter_text(prompt: str, temperature: float = 0.3) -> str:
     or_key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
     if not or_key:
         raise RuntimeError("OPENROUTER_API_KEY not configured")
-    model = os.getenv("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
+    model = os.getenv("OPENROUTER_MODEL", "openrouter/free")
     resp = httpx.post(
         "https://openrouter.ai/api/v1/chat/completions",
         headers={
