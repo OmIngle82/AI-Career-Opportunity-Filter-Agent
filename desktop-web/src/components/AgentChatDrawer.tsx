@@ -45,12 +45,34 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [thinkingStep, setThinkingStep] = useState(0);
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const [confirmingIdx, setConfirmingIdx] = useState<number | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const THINKING_STEPS = [
+    "Checking local intent router...",
+    "Connecting to Cloud AI (Gemini / Groq)...",
+    "Scanning your profile & opportunities...",
+    "Preparing your recommendations...",
+  ];
+
+  useEffect(() => {
+    if (!loading) {
+      return;
+    }
+    const timers = [
+      window.setTimeout(() => setThinkingStep(1), 550),
+      window.setTimeout(() => setThinkingStep(2), 2200),
+      window.setTimeout(() => setThinkingStep(3), 4200),
+    ];
+    return () => {
+      timers.forEach((t) => window.clearTimeout(t));
+    };
+  }, [loading]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -74,10 +96,10 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
   }, [isOpen]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, loading]);
-
-  if (!isOpen) return null;
+    if (isOpen) {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages, loading, isOpen]);
 
   const handleSend = async (rawText?: string) => {
     const text = (rawText ?? input).trim();
@@ -85,6 +107,7 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
 
     setInput("");
     setMessages((prev) => [...prev, { role: "user", content: text }]);
+    setThinkingStep(0);
     setLoading(true);
     try {
       const res = await sendAgentChat(text);
@@ -99,6 +122,7 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
           opportunities_referenced: res.opportunities_referenced || [],
           suggested_actions: res.suggested_actions || [],
           confirmation_required: res.confirmation_required ?? null,
+          handled_by: res.handled_by,
         },
       ]);
       if (res.ui_commands && res.ui_commands.length > 0) {
@@ -222,7 +246,10 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
   return (
     <aside
       aria-label="Career Co-Pilot Chat"
-      className="fixed top-0 right-0 z-40 h-dvh w-full md:w-[380px] lg:w-[400px] bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col"
+      aria-hidden={!isOpen}
+      className={`fixed top-0 right-0 z-40 h-dvh w-full md:w-[380px] lg:w-[400px] bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
+        isOpen ? "translate-x-0 pointer-events-auto" : "translate-x-full pointer-events-none"
+      }`}
     >
         {/* Header */}
         <div className="flex items-center justify-between gap-2 px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
@@ -302,10 +329,21 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
                   {m.content}
                 </div>
 
-                {/* Inline Action Badges */}
-                {m.role === "assistant" && m.actions_taken && m.actions_taken.length > 0 && (
+                {/* Inline Action Badges & Route Label */}
+                {m.role === "assistant" && ((m.actions_taken && m.actions_taken.length > 0) || m.handled_by) && (
                   <div className="flex flex-wrap gap-1 mt-1.5 max-w-[88%]">
-                    {m.actions_taken.map((act, aIdx) => (
+                    {m.handled_by && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
+                        {m.handled_by === "tier0"
+                          ? "Local router · 0 AI calls"
+                          : m.handled_by === "tier1_llm"
+                          ? "Cloud AI"
+                          : m.handled_by === "sql_fallback"
+                          ? "SQL fallback"
+                          : m.handled_by}
+                      </span>
+                    )}
+                    {(m.actions_taken || []).map((act, aIdx) => (
                       <span
                         key={aIdx}
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
@@ -393,9 +431,21 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
 
           {loading && (
             <div className="flex items-start">
-              <div className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-2xl rounded-bl-md bg-slate-100 dark:bg-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-500" />
-                Thinking...
+              <div className="max-w-[88%] rounded-2xl rounded-bl-md bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/60 px-3.5 py-2.5 space-y-1.5">
+                <div className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-500 shrink-0" />
+                  <span>{THINKING_STEPS[thinkingStep]}</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {THINKING_STEPS.map((_, sIdx) => (
+                    <span
+                      key={sIdx}
+                      className={`h-1 rounded-full transition-all duration-300 ${
+                        sIdx <= thinkingStep ? "w-5 bg-indigo-500" : "w-2 bg-slate-300 dark:bg-slate-600"
+                      }`}
+                    />
+                  ))}
+                </div>
               </div>
             </div>
           )}

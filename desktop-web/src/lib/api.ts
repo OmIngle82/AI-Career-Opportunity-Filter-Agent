@@ -372,6 +372,7 @@ export interface AgentMessage {
   suggested_actions?: AgentSuggestedAction[];
   confirmation_required?: AgentConfirmationRequest | null;
   confirmation_resolved?: "confirmed" | "cancelled";
+  handled_by?: string;
 }
 
 export interface AgentChatResponse {
