@@ -347,7 +347,7 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
       </div>
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3.5">
+      <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3.5 agent-scroll">
         {loadingHistory ? (
           <div className="flex items-center justify-center py-10 text-xs text-slate-400 gap-2">
             <Loader2 className="w-4 h-4 animate-spin" />

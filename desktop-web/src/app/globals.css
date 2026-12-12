@@ -23,43 +23,72 @@ body {
   overflow-x: hidden;
 }
 
-/* Synchronized GPU cross-fade via View Transitions API */
+/* Synchronized GPU theme cross-fade via View Transitions API */
 ::view-transition-old(root),
 ::view-transition-new(root) {
-  animation-duration: 300ms;
-  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-duration: 220ms;
+  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-/* Smooth GPU-composited AI Co-Pilot drawer slide during View Transitions */
-@keyframes agent-drawer-in {
-  from {
-    transform: translate3d(100%, 0, 0);
-  }
-  to {
-    transform: translate3d(0, 0, 0);
-  }
+/* Custom sleek scrollbars matching slate/indigo light & dark themes */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
 }
 
-@keyframes agent-drawer-out {
-  from {
-    transform: translate3d(0, 0, 0);
-  }
-  to {
-    transform: translate3d(100%, 0, 0);
-  }
+.dark * {
+  scrollbar-color: rgba(71, 85, 105, 0.65) transparent;
 }
 
-::view-transition-group(agent-drawer) {
-  z-index: 50;
-  animation-duration: 340ms;
-  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
 }
 
-::view-transition-new(agent-drawer):only-child {
-  animation: agent-drawer-in 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+::-webkit-scrollbar-track {
+  background: transparent;
 }
 
-::view-transition-old(agent-drawer):only-child {
-  animation: agent-drawer-out 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.45);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(99, 102, 241, 0.65);
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background-color: rgba(71, 85, 105, 0.65);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(129, 140, 248, 0.75);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Extra-slim variant for the Agent Chat Drawer */
+.agent-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.agent-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(99, 102, 241, 0.28);
+  border-radius: 9999px;
+}
+
+.agent-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(99, 102, 241, 0.6);
+}
+
+.dark .agent-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(129, 140, 248, 0.28);
+}
+
+.dark .agent-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(129, 140, 248, 0.65);
 }
 

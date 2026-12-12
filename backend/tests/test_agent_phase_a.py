@@ -246,3 +246,48 @@ def test_destructive_commands_still_require_confirmation():
         r3 = orchestrator.run_agent_chat(db, "u1", "delete my pune schedule")
         assert r3["confirmation_required"]["action"] == "delete_search_schedule"
         assert len(db.storage["agent_search_schedules"]) == 1
+
+
+def test_crm_shortcuts_profile_snapshot_and_skill_filter_zero_llm():
+    db = _FakeDB()
+    with patch.object(orchestrator, "_invoke_agent_llm", side_effect=AssertionError("LLM must NOT be called")):
+        # Profile snapshot
+        r_prof = orchestrator.run_agent_chat(db, "u1", "show my profile")
+        assert r_prof["route_tier"] == "tier0_local"
+        assert "2026" in r_prof["reply"]
+        assert "service agreement" in r_prof["reply"]
+
+        # CRM stage update on single match
+        r_stage = orchestrator.run_agent_chat(db, "u1", "move Razorpay to interview")
+        assert r_stage["route_tier"] == "tier0_local"
+        assert db.storage["opportunities"][0]["pipeline_stage"] == "INTERVIEW"
+
+        # CRM note on single match
+        r_note = orchestrator.run_agent_chat(db, "u1", "add note to Razorpay: referred by Amit")
+        assert r_note["route_tier"] == "tier0_local"
+        assert db.storage["opportunities"][0]["user_notes"] == "referred by Amit"
+
+        # Disambiguation on multiple matches
+        r_amb = orchestrator.run_agent_chat(db, "u1", "move Acme Corp to OA")
+        assert r_amb["route_tier"] == "tier0_local"
+        assert len(r_amb["opportunities_referenced"]) == 2
+        assert "Which one" in r_amb["reply"]
+
+        # Skill filter
+        r_flt = orchestrator.run_agent_chat(db, "u1", "show python jobs")
+        assert r_flt["route_tier"] == "tier0_local"
+        assert any(o["company"] == "Acme Corp" for o in r_flt["opportunities_referenced"])
+
+        # Prep shortcut (mocked to avoid LLM)
+        with patch.object(
+            tools,
+            "generate_prep_and_bullets",
+            return_value={
+                "tailored_bullets": ["Built FastAPI microservices", "Reduced API latency by 30%"],
+                "action_badge": "Generated prep & bullets for Razorpay",
+                "ui_commands": [],
+            },
+        ):
+            r_prep = orchestrator.run_agent_chat(db, "u1", "prep for Razorpay")
+            assert r_prep["route_tier"] == "tier0_local"
+            assert "FastAPI microservices" in r_prep["reply"]

@@ -73,6 +73,26 @@ _DRAFT_REFERRAL_RE = re.compile(
     r"^\s*(?:draft|write|generate)\s+(?:a\s+)?(referral|linkedin\s+dm|dm|cold\s+email|email|outreach)\s+(?:for|to)\s+(.+?)\s*$",
     re.IGNORECASE,
 )
+_CRM_STAGE_RE = re.compile(
+    r"^\s*(?:move|update|set|mark)\s+(.+?)\s+(?:to|as)\s+(oa|online\s+assessment|interview|offer|rejected)\s*$",
+    re.IGNORECASE,
+)
+_CRM_NOTE_RE = re.compile(
+    r"^\s*(?:add\s+note\s+(?:to|for)|note\s+(?:for|on))\s+([^:]+?)\s*:\s*(.+?)\s*$",
+    re.IGNORECASE,
+)
+_PREP_COMPANY_RE = re.compile(
+    r"^\s*(?:prep|prepare|skill\s+gap|tailor\s+bullets?)\s+(?:for|on)\s+(.+?)\s*$",
+    re.IGNORECASE,
+)
+_FILTER_KW_RE = re.compile(
+    r"^\s*(?:show|filter|only\s+show|list)\s+(?:me\s+)?(?:only\s+)?([a-z0-9+#.\s]{2,24}?)\s+(?:jobs?|roles?|internships?|openings?|postings?)\s*$",
+    re.IGNORECASE,
+)
+_PROFILE_SUMMARY_RE = re.compile(
+    r"\b(show\s+(?:my\s+)?(?:profile|preferences|settings|muted(?:\s+keywords?)?|resume\s+tracks?)|what(?:'s|\s+is)\s+muted|what\s+are\s+my\s+(?:settings|preferences|muted\s+keywords?))\b",
+    re.IGNORECASE,
+)
 
 # Non-source keywords that shouldn't be treated as company names
 _RESERVED_TAB_WORDS = {"inbox", "saved", "applied", "all", "my saved", "my applied", "my inbox"}
@@ -451,6 +471,115 @@ def _route_single_tier0(db, user_id: str, text: str) -> Optional[dict]:
             f"- **Archived:** {c['DISMISSED']}",
             actions_taken=[st["action_badge"]],
         )
+
+    # 4b. Profile / Preferences / Muted Keywords Snapshot (0 LLM calls)
+    if _PROFILE_SUMMARY_RE.search(clean):
+        prof_res = db.table("user_profiles").select("*").eq("user_id", user_id).execute()
+        prof = prof_res.data[0] if prof_res.data else {}
+        muted = prof.get("muted_keywords") or []
+        tracks = [t.get("name") for t in (prof.get("resume_tracks") or []) if isinstance(t, dict) and t.get("name")]
+        qh = (
+            f"{prof.get('quiet_hours_start', '23:00')}–{prof.get('quiet_hours_end', '07:00')} IST (On)"
+            if prof.get("quiet_hours_enabled")
+            else "Off"
+        )
+        lines = [
+            "Here's your current profile & filter snapshot:",
+            f"- **Batch:** {prof.get('graduation_batch') or 'Not set'}",
+            f"- **Min Alert Score:** {prof.get('min_alert_score') or 60}",
+            f"- **Quiet Hours:** {qh}",
+            f"- **Muted Keywords:** {', '.join(muted) if muted else 'None'}",
+            f"- **Resume Tracks:** {', '.join(tracks) if tracks else 'Primary resume only'}",
+        ]
+        return _base_response("\n".join(lines), actions_taken=["Loaded profile snapshot"])
+
+    # 4c. CRM Stage & Notes Shortcuts by Company Name (with Disambiguation Guard)
+    m_crm_stage = _CRM_STAGE_RE.match(clean)
+    if m_crm_stage:
+        company_name = m_crm_stage.group(1).strip().rstrip(".!?")
+        raw_stage = m_crm_stage.group(2).strip().upper()
+        stage = "OA" if "ONLINE" in raw_stage or raw_stage == "OA" else raw_stage
+        matches = _lookup_company_opportunities(db, user_id, company_name)
+        if not matches:
+            return _base_response(f"I couldn't find any active opportunity matching **{company_name}**.")
+        if len(matches) > 1:
+            summaries = [tools._format_opp_summary(r) for r in matches[:5]]
+            return _base_response(
+                f"I found **{len(matches)}** opportunities matching **{company_name}**. Which one should I move to **{stage}**?",
+                opportunities_referenced=summaries,
+            )
+        chosen = matches[0]
+        res = tools.update_opportunity_crm(db, user_id, chosen["id"], pipeline_stage=stage)
+        return _base_response(
+            f"Done — moved **{chosen.get('title')}** at **{chosen.get('company')}** to **{stage}**.",
+            actions_taken=[res["action_badge"]],
+            ui_commands=res.get("ui_commands", []),
+            opportunities_referenced=[tools._format_opp_summary(chosen)],
+        )
+
+    m_crm_note = _CRM_NOTE_RE.match(clean)
+    if m_crm_note:
+        company_name = m_crm_note.group(1).strip()
+        note_text = m_crm_note.group(2).strip()
+        matches = _lookup_company_opportunities(db, user_id, company_name)
+        if not matches:
+            return _base_response(f"I couldn't find any active opportunity matching **{company_name}**.")
+        if len(matches) > 1:
+            summaries = [tools._format_opp_summary(r) for r in matches[:5]]
+            return _base_response(
+                f"I found **{len(matches)}** opportunities matching **{company_name}**. Which one should I add the note to?",
+                opportunities_referenced=summaries,
+            )
+        chosen = matches[0]
+        res = tools.update_opportunity_crm(db, user_id, chosen["id"], user_notes=note_text)
+        return _base_response(
+            f"Saved note on **{chosen.get('company')}**: *\"{note_text[:120]}\"*.",
+            actions_taken=[res["action_badge"]],
+            ui_commands=res.get("ui_commands", []),
+            opportunities_referenced=[tools._format_opp_summary(chosen)],
+        )
+
+    # 4d. Prep & Tailored Resume Bullets Shortcut (reuses cached prep_analysis)
+    m_prep = _PREP_COMPANY_RE.match(clean)
+    if m_prep:
+        company_name = m_prep.group(1).strip().rstrip(".!?")
+        matches = _lookup_company_opportunities(db, user_id, company_name)
+        if not matches:
+            return _base_response(f"I couldn't find any active opportunity matching **{company_name}**.")
+        if len(matches) > 1:
+            summaries = [tools._format_opp_summary(r) for r in matches[:5]]
+            return _base_response(
+                f"I found **{len(matches)}** opportunities matching **{company_name}**. Which one should I prep for?",
+                opportunities_referenced=summaries,
+            )
+        chosen = matches[0]
+        res = tools.generate_prep_and_bullets(db, user_id, chosen["id"])
+        bullets = res.get("tailored_bullets") or []
+        bullet_lines = "\n".join(f"- {b}" for b in bullets[:2]) if bullets else "Open the Prep drawer on the card to view full details."
+        return _base_response(
+            f"Prepared skill-gap & tailored bullets for **{chosen.get('title')}** at **{chosen.get('company')}**:\n\n{bullet_lines}",
+            actions_taken=[res["action_badge"]],
+            ui_commands=res.get("ui_commands", []),
+            opportunities_referenced=[tools._format_opp_summary(chosen)],
+        )
+
+    # 4e. Local Filter by Skill / Location / Mode (0 LLM calls)
+    m_filter = _FILTER_KW_RE.match(clean)
+    if m_filter:
+        kw = m_filter.group(1).strip()
+        if kw.lower() not in {"my", "all", "top", "saved", "applied", "inbox"}:
+            res = tools.get_top_opportunities(db, user_id, keyword=kw, limit=5)
+            opps = res["opportunities"]
+            if not opps:
+                return _base_response(
+                    f"No active opportunities matched **{kw}** right now. Want me to search the web for it?",
+                    suggested_actions=[{"label": f"Search {kw} jobs", "message": f"search {kw} internships"}],
+                )
+            lines = [f"Found **{len(opps)}** active match(es) for **{kw}**:"]
+            for idx, o in enumerate(opps, 1):
+                lines.append(f"{idx}. **{o['title']}** at **{o['company']}** ({o['match_score']}/100)")
+            ui_cmds = [{"type": "highlight_opportunity", "id": opps[0]["id"], "tab": opps[0].get("status") or "INBOX"}] if opps[0].get("id") else []
+            return _base_response("\n".join(lines), actions_taken=[res["action_badge"]], ui_commands=ui_cmds, opportunities_referenced=opps)
 
     # 5. Recommendations & Upcoming Deadlines (0 LLM calls)
     if re.search(r"\b(which\s+job\s+should\s+i\s+apply(?:\s+to)?\s+first|what\s+should\s+i\s+apply(?:\s+to)?\s+first|best\s+job\s+to\s+apply|apply\s+first)\b", lower):
