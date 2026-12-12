@@ -2,14 +2,28 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  AgentConfirmationRequest,
   AgentMessage,
   AgentOppRef,
   AgentUiCommand,
+  confirmAgentAction,
   fetchAgentHistory,
   resetAgentChat,
   sendAgentChat,
+  uploadAgentResume,
 } from "@/lib/api";
-import { Bot, X, Send, Loader2, RotateCcw, CheckCircle2, Sparkles, ArrowUpRight } from "lucide-react";
+import {
+  Bot,
+  X,
+  Send,
+  Loader2,
+  RotateCcw,
+  CheckCircle2,
+  Sparkles,
+  ArrowUpRight,
+  Paperclip,
+  AlertTriangle,
+} from "lucide-react";
 import { toast } from "sonner";
 
 interface Props {
@@ -29,15 +43,22 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [uploadingPdf, setUploadingPdf] = useState(false);
+  const [confirmingIdx, setConfirmingIdx] = useState<number | null>(null);
+  const [conversationId, setConversationId] = useState<string | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
     fetchAgentHistory()
       .then((data) => {
-        if (!cancelled) setMessages(data.messages || []);
+        if (!cancelled) {
+          setMessages(data.messages || []);
+          setConversationId(data.conversation?.id ?? null);
+        }
       })
       .catch(() => {
         // silent fallback for fresh chat
@@ -65,6 +86,7 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
     setLoading(true);
     try {
       const res = await sendAgentChat(text);
+      if (res.conversation_id) setConversationId(res.conversation_id);
       setMessages((prev) => [
         ...prev,
         {
@@ -73,6 +95,7 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
           actions_taken: res.actions_taken || [],
           ui_commands: res.ui_commands || [],
           opportunities_referenced: res.opportunities_referenced || [],
+          confirmation_required: res.confirmation_required ?? null,
         },
       ]);
       if (res.ui_commands && res.ui_commands.length > 0) {
@@ -94,9 +117,92 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
     try {
       await resetAgentChat();
       setMessages([]);
+      setConversationId(null);
       toast.success("Started a fresh conversation");
     } catch {
       toast.error("Could not reset chat");
+    }
+  };
+
+  const handleConfirm = async (
+    msgIndex: number,
+    req: AgentConfirmationRequest,
+    approved: boolean
+  ) => {
+    if (confirmingIdx !== null) return;
+    setConfirmingIdx(msgIndex);
+    try {
+      const res = await confirmAgentAction({
+        conversation_id: conversationId,
+        action: req.action,
+        params: req.params || {},
+        approved,
+      });
+      setMessages((prev) => {
+        const next = prev.map((item, i) =>
+          i === msgIndex
+            ? { ...item, confirmation_resolved: (approved ? "confirmed" : "cancelled") as "confirmed" | "cancelled" }
+            : item
+        );
+        next.push({
+          role: "assistant",
+          content: res.reply,
+          actions_taken: res.actions_taken || [],
+          ui_commands: res.ui_commands || [],
+          opportunities_referenced: res.opportunities_referenced || [],
+        });
+        return next;
+      });
+      if (res.ui_commands && res.ui_commands.length > 0) {
+        onUiCommands(res.ui_commands);
+      }
+      if (approved) {
+        toast.success("Action completed");
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Could not process confirmation";
+      toast.error(msg);
+    } finally {
+      setConfirmingIdx(null);
+    }
+  };
+
+  const handlePdfChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".pdf")) {
+      toast.error("Only PDF resumes are supported");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("PDF must be 5 MB or smaller");
+      return;
+    }
+    setUploadingPdf(true);
+    setMessages((prev) => [...prev, { role: "user", content: `Uploading resume PDF: ${file.name}` }]);
+    try {
+      const res = await uploadAgentResume(file, conversationId);
+      if (res.conversation_id) setConversationId(res.conversation_id);
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "assistant",
+          content: res.reply,
+          actions_taken: res.actions_taken || [],
+          ui_commands: res.ui_commands || [],
+        },
+      ]);
+      toast.success("Resume PDF parsed & saved");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "PDF upload failed";
+      toast.error(msg);
+      setMessages((prev) => [
+        ...prev,
+        { role: "assistant", content: `Could not parse ${file.name}: ${msg}` },
+      ]);
+    } finally {
+      setUploadingPdf(false);
     }
   };
 
@@ -222,6 +328,43 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
                     ))}
                   </div>
                 )}
+
+                {/* Inline Confirmation Card for Destructive / Bulk Actions */}
+                {m.role === "assistant" && m.confirmation_required && (
+                  <div className="mt-2 max-w-[92%] rounded-xl border border-amber-300/80 dark:border-amber-700/70 bg-amber-50/90 dark:bg-amber-950/30 p-3 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                          {m.confirmation_required.title || "Confirm action?"}
+                        </p>
+                        {m.confirmation_required.description && (
+                          <p className="text-[11px] text-amber-800/90 dark:text-amber-300/80 mt-0.5">
+                            {m.confirmation_required.description}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={Boolean(m.confirmation_resolved) || confirmingIdx === idx}
+                        onClick={() => handleConfirm(idx, m.confirmation_required!, true)}
+                        className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-amber-600 hover:bg-amber-500 text-white disabled:opacity-50 transition-colors"
+                      >
+                        {confirmingIdx === idx ? "Running..." : m.confirmation_resolved === "confirmed" ? "Confirmed" : "Confirm"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(m.confirmation_resolved) || confirmingIdx === idx}
+                        onClick={() => handleConfirm(idx, m.confirmation_required!, false)}
+                        className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
+                      >
+                        {m.confirmation_resolved === "cancelled" ? "Cancelled" : "Cancel"}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             ))
           )}
@@ -245,17 +388,34 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
           }}
           className="p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0"
         >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,application/pdf"
+            onChange={handlePdfChange}
+            className="hidden"
+          />
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={uploadingPdf || loading}
+              onClick={() => fileInputRef.current?.click()}
+              className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 disabled:opacity-50 transition-colors shrink-0"
+              title="Upload resume PDF (max 5 MB)"
+              aria-label="Upload resume PDF"
+            >
+              {uploadingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Paperclip className="w-4 h-4" />}
+            </button>
             <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask anything or paste a source link..."
+              placeholder="Ask anything, upload PDF, or paste link..."
               className="flex-1 min-w-0 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
             <button
               type="submit"
-              disabled={loading || !input.trim()}
+              disabled={loading || uploadingPdf || !input.trim()}
               className="p-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-50 transition-colors shrink-0"
               aria-label="Send message"
             >

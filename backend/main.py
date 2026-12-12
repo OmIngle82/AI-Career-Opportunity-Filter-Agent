@@ -1,7 +1,7 @@
 from dotenv import load_dotenv
 load_dotenv()
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, UploadFile, File, Request, Body
+from fastapi import FastAPI, HTTPException, BackgroundTasks, UploadFile, File, Form, Request, Body
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List, Literal, Optional
@@ -1434,3 +1434,164 @@ def agent_reset(current_user_id: str = Depends(get_current_user)):
     from agent.orchestrator import reset_agent_conversation
     supabase = get_db()
     return reset_agent_conversation(supabase, current_user_id)
+
+
+class AgentConfirmInput(BaseModel):
+    conversation_id: Optional[str] = None
+    action: str
+    params: dict = {}
+    approved: bool
+
+
+@app.post("/agent/confirm")
+def agent_confirm(input_data: AgentConfirmInput, current_user_id: str = Depends(get_current_user)):
+    """Executes or cancels a whitelisted destructive/bulk action after explicit user confirmation."""
+    from agent.orchestrator import confirm_agent_action
+    from agent import tools as agent_tools
+    if input_data.action not in agent_tools.DESTRUCTIVE_TOOL_NAMES:
+        raise HTTPException(status_code=400, detail=f"Action '{input_data.action}' is not allowed.")
+    supabase = get_db()
+    try:
+        return confirm_agent_action(
+            supabase,
+            current_user_id,
+            conversation_id=input_data.conversation_id,
+            action=input_data.action,
+            params=input_data.params,
+            approved=input_data.approved,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+_MAX_AGENT_RESUME_BYTES = 5 * 1024 * 1024  # 5 MB Render RAM safeguard
+_MAX_AGENT_RESUME_PAGES = 4
+
+
+@app.post("/agent/upload-resume")
+async def agent_upload_resume(
+    file: UploadFile = File(...),
+    track_name: Optional[str] = Form(None),
+    conversation_id: Optional[str] = Form(None),
+    current_user_id: str = Depends(get_current_user),
+):
+    """Uploads a PDF resume directly inside the agent chat (max 5 MB, first 4 pages)."""
+    filename = (file.filename or "resume.pdf").strip()
+    if not filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF files are supported.")
+
+    content = await file.read()
+    if len(content) > _MAX_AGENT_RESUME_BYTES:
+        raise HTTPException(status_code=413, detail="PDF exceeds 5 MB limit.")
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded PDF is empty.")
+
+    doc = None
+    try:
+        doc = fitz.open(stream=content, filetype="pdf")
+        page_count = min(len(doc), _MAX_AGENT_RESUME_PAGES)
+        chunks = []
+        for idx in range(page_count):
+            chunks.append(doc[idx].get_text())
+        extracted = "\n".join(chunks).strip()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Could not parse PDF: {e}")
+    finally:
+        if doc is not None:
+            doc.close()
+
+    if not extracted:
+        raise HTTPException(status_code=400, detail="No selectable text found in the PDF.")
+
+    from services import extract_compact_resume_summary, prepare_resume_tracks
+    from agent.orchestrator import get_or_create_conversation
+
+    supabase = get_db()
+    prof_res = supabase.table("user_profiles").select("*").eq("user_id", current_user_id).execute()
+    existing_profile = prof_res.data[0] if prof_res.data else {}
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    clean_track = (track_name or "").strip()
+    if clean_track:
+        raw_tracks = list(existing_profile.get("resume_tracks") or [])
+        updated_existing = False
+        for t in raw_tracks:
+            if isinstance(t, dict) and str(t.get("name") or "").strip().lower() == clean_track.lower():
+                t["text"] = extracted
+                updated_existing = True
+                break
+        if not updated_existing:
+            if len(raw_tracks) >= 3:
+                raw_tracks[0] = {"id": raw_tracks[0].get("id") or "track-1", "name": clean_track, "text": extracted}
+            else:
+                raw_tracks.append({"id": f"track-{len(raw_tracks) + 1}", "name": clean_track, "text": extracted})
+        prepared_tracks = prepare_resume_tracks(raw_tracks)
+        update_payload = {"resume_tracks": prepared_tracks, "updated_at": now_iso}
+        badge = f"Saved PDF resume to track: {clean_track}"
+    else:
+        update_payload = {"raw_resume_text": extracted, "updated_at": now_iso}
+        badge = f"Updated primary resume from {filename}"
+
+    if existing_profile:
+        supabase.table("user_profiles").update(update_payload).eq("user_id", current_user_id).execute()
+    else:
+        update_payload["user_id"] = current_user_id
+        supabase.table("user_profiles").insert(update_payload).execute()
+
+    summary = extract_compact_resume_summary({"user_id": f"upload:{current_user_id}", "raw_resume_text": extracted})
+    short_summary = summary[:400].strip() if summary else extracted[:280].strip()
+    target_label = f"**{clean_track}** track" if clean_track else "primary profile"
+    reply = (
+        f"Got it! I parsed **{filename}** ({page_count} page{'s' if page_count != 1 else ''}) "
+        f"and saved it to your {target_label}.\n\n"
+        f"**Highlights:**\n{short_summary}\n\n"
+        f"Want me to re-check your inbox matches against this updated resume?"
+    )
+
+    conv = None
+    if conversation_id:
+        c_res = (
+            supabase.table("agent_conversations")
+            .select("*")
+            .eq("id", conversation_id)
+            .eq("user_id", current_user_id)
+            .limit(1)
+            .execute()
+        )
+        if c_res.data:
+            conv = c_res.data[0]
+    if not conv:
+        conv = get_or_create_conversation(supabase, current_user_id)
+
+    user_note = f"Uploaded resume PDF: {filename}" + (f" (track: {clean_track})" if clean_track else "")
+    if conv.get("id"):
+        try:
+            supabase.table("agent_messages").insert({
+                "conversation_id": conv["id"],
+                "user_id": current_user_id,
+                "role": "user",
+                "content": user_note,
+                "actions_taken": [],
+                "ui_commands": [],
+            }).execute()
+            supabase.table("agent_messages").insert({
+                "conversation_id": conv["id"],
+                "user_id": current_user_id,
+                "role": "assistant",
+                "content": reply,
+                "actions_taken": [badge],
+                "ui_commands": [],
+            }).execute()
+        except Exception as pe:
+            print(f"[Agent Upload Persist Warning] {pe}")
+
+    return {
+        "reply": reply,
+        "actions_taken": [badge],
+        "ui_commands": [],
+        "opportunities_referenced": [],
+        "confirmation_required": None,
+        "conversation_id": conv.get("id"),
+        "pages_parsed": page_count,
+        "char_count": len(extracted),
+    }

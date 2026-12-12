@@ -249,11 +249,366 @@ ALLOWED_TOOLS = {
     "add_source": add_source,
     "update_muted_keywords": update_muted_keywords,
     "list_sources": list_sources,
+    "update_preferences": None,
+    "set_quiet_hours": None,
+    "update_opportunity_status": None,
+    "update_opportunity_crm": None,
+    "draft_outreach": None,
+    "generate_prep_and_bullets": None,
+}
+
+DESTRUCTIVE_TOOL_NAMES = {
+    "set_source_type_paused",
+    "remove_source",
+    "cleanup_inbox",
 }
 
 
+def update_preferences(
+    db,
+    user_id: str,
+    graduation_batch: Optional[str] = None,
+    degree_branch: Optional[str] = None,
+    experience_level: Optional[str] = None,
+    target_exam_tracks: Optional[list[str]] = None,
+    min_alert_score: Optional[int] = None,
+) -> dict:
+    """Updates user preference fields strictly scoped to current_user_id."""
+    res = db.table("user_profiles").select("*").eq("user_id", user_id).execute()
+    existing = res.data[0] if res.data else {}
+    updates: dict = {"updated_at": datetime.now(timezone.utc).isoformat()}
+    changed: list[str] = []
+
+    if graduation_batch is not None and str(graduation_batch).strip():
+        updates["graduation_batch"] = str(graduation_batch).strip()[:40]
+        changed.append(f"batch={updates['graduation_batch']}")
+    if degree_branch is not None and str(degree_branch).strip():
+        updates["degree_branch"] = str(degree_branch).strip()[:80]
+        changed.append(f"branch={updates['degree_branch']}")
+    if experience_level is not None and str(experience_level).strip():
+        updates["experience_level"] = str(experience_level).strip()[:40]
+        changed.append(f"exp={updates['experience_level']}")
+    if target_exam_tracks is not None and isinstance(target_exam_tracks, list):
+        clean_tracks = [str(t).strip()[:50] for t in target_exam_tracks if str(t).strip()][:8]
+        updates["target_exam_tracks"] = clean_tracks
+        changed.append(f"exams={len(clean_tracks)}")
+    if min_alert_score is not None:
+        score = max(0, min(100, int(min_alert_score)))
+        updates["min_alert_score"] = score
+        changed.append(f"min_score={score}")
+
+    if not changed:
+        return {
+            "profile": existing,
+            "action_badge": "No preference changes specified",
+            "ui_commands": [],
+        }
+
+    if existing:
+        db.table("user_profiles").update(updates).eq("user_id", user_id).execute()
+    else:
+        updates["user_id"] = user_id
+        db.table("user_profiles").insert(updates).execute()
+
+    return {
+        "updated_fields": updates,
+        "action_badge": f"Updated preferences ({', '.join(changed)})",
+        "ui_commands": [],
+    }
+
+
+def _normalize_hhmm(raw: Optional[str], default: str) -> str:
+    if not raw:
+        return default
+    s = str(raw).strip().lower()
+    if ":" in s:
+        parts = s.split(":", 1)
+        try:
+            h, m = int(parts[0]), int(parts[1][:2])
+            if 0 <= h <= 23 and 0 <= m <= 59:
+                return f"{h:02d}:{m:02d}"
+        except ValueError:
+            pass
+    return default
+
+
+def set_quiet_hours(
+    db,
+    user_id: str,
+    enabled: bool = True,
+    start: str = "23:00",
+    end: str = "07:00",
+) -> dict:
+    """Configures IST quiet hours for Telegram alerts on user_profiles."""
+    clean_start = _normalize_hhmm(start, "23:00")
+    clean_end = _normalize_hhmm(end, "07:00")
+    is_enabled = bool(enabled)
+
+    payload = {
+        "quiet_hours_enabled": is_enabled,
+        "quiet_hours_start": clean_start,
+        "quiet_hours_end": clean_end,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    res = db.table("user_profiles").select("user_id").eq("user_id", user_id).execute()
+    if res.data:
+        db.table("user_profiles").update(payload).eq("user_id", user_id).execute()
+    else:
+        payload["user_id"] = user_id
+        db.table("user_profiles").insert(payload).execute()
+
+    badge = f"Quiet hours {clean_start}–{clean_end} IST" if is_enabled else "Disabled quiet hours"
+    return {
+        "quiet_hours_enabled": is_enabled,
+        "quiet_hours_start": clean_start,
+        "quiet_hours_end": clean_end,
+        "action_badge": badge,
+        "ui_commands": [],
+    }
+
+
+def update_opportunity_status(db, user_id: str, opp_id: str, status: str) -> dict:
+    """Updates an opportunity status (SAVED, APPLIED, DISMISSED) strictly for current_user_id."""
+    st = str(status or "").strip().upper()
+    if st not in {"SAVED", "APPLIED", "DISMISSED", "INBOX"}:
+        raise ValueError(f"Invalid status '{status}'.")
+    if not opp_id:
+        raise ValueError("opp_id is required.")
+
+    existing_res = (
+        db.table("opportunities")
+        .select("*")
+        .eq("id", opp_id)
+        .eq("user_id", user_id)
+        .execute()
+    )
+    if not existing_res.data:
+        raise ValueError("Opportunity not found.")
+    existing = existing_res.data[0]
+
+    updates: dict = {"status": st}
+    if st == "APPLIED":
+        if not existing.get("applied_at"):
+            updates["applied_at"] = datetime.now(timezone.utc).isoformat()
+        if not existing.get("pipeline_stage"):
+            updates["pipeline_stage"] = "APPLIED"
+
+    db.table("opportunities").update(updates).eq("id", opp_id).eq("user_id", user_id).execute()
+    company = existing.get("company") or "role"
+    return {
+        "opportunity_id": opp_id,
+        "status": st,
+        "action_badge": f"Marked {company} as {st}",
+        "ui_commands": [
+            {"type": "refresh_feed"},
+            {"type": "switch_tab", "tab": st} if st in {"SAVED", "APPLIED", "INBOX"} else {"type": "refresh_feed"},
+        ],
+    }
+
+
+def update_opportunity_crm(
+    db,
+    user_id: str,
+    opp_id: str,
+    pipeline_stage: Optional[str] = None,
+    next_event_date: Optional[str] = None,
+    user_notes: Optional[str] = None,
+) -> dict:
+    """Updates CRM stage, OA/Interview date, and notes for current_user_id."""
+    if not opp_id:
+        raise ValueError("opp_id is required.")
+    existing_res = (
+        db.table("opportunities")
+        .select("*")
+        .eq("id", opp_id)
+        .eq("user_id", user_id)
+        .execute()
+    )
+    if not existing_res.data:
+        raise ValueError("Opportunity not found.")
+    existing = existing_res.data[0]
+
+    updates: dict = {}
+    if pipeline_stage:
+        stage = str(pipeline_stage).strip().upper()
+        if stage in {"APPLIED", "OA", "INTERVIEW", "OFFER", "REJECTED"}:
+            updates["pipeline_stage"] = stage
+    if next_event_date is not None:
+        updates["next_event_date"] = next_event_date
+        if next_event_date:
+            try:
+                parsed_dt = datetime.fromisoformat(str(next_event_date).replace("Z", "+00:00"))
+                if parsed_dt.tzinfo is None:
+                    parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+                if parsed_dt > datetime.now(timezone.utc):
+                    updates["event_reminded"] = False
+            except Exception:
+                pass
+    if user_notes is not None:
+        updates["user_notes"] = str(user_notes)[:1000]
+
+    if not updates:
+        return {"opportunity_id": opp_id, "action_badge": "No CRM changes specified", "ui_commands": []}
+
+    db.table("opportunities").update(updates).eq("id", opp_id).eq("user_id", user_id).execute()
+    company = existing.get("company") or "role"
+    stage_label = updates.get("pipeline_stage") or existing.get("pipeline_stage") or "APPLIED"
+    return {
+        "opportunity_id": opp_id,
+        "updates": updates,
+        "action_badge": f"Updated CRM for {company} ({stage_label})",
+        "ui_commands": [{"type": "refresh_feed"}],
+    }
+
+
+def draft_outreach(db, user_id: str, opp_id: str, tone: str = "linkedin_dm") -> dict:
+    """Reuses services.generate_cold_outreach and caches draft on the opportunity."""
+    import services
+    valid_tone = tone if tone in {"linkedin_dm", "referral_request", "cold_email"} else "linkedin_dm"
+    opp_res = db.table("opportunities").select("*").eq("id", opp_id).eq("user_id", user_id).execute()
+    if not opp_res.data:
+        raise ValueError("Opportunity not found.")
+    opp = opp_res.data[0]
+    prof_res = db.table("user_profiles").select("*").eq("user_id", user_id).execute()
+    profile = prof_res.data[0] if prof_res.data else {}
+
+    draft = services.generate_cold_outreach(opp, profile, tone=valid_tone)
+    db.table("opportunities").update({"cold_outreach_draft": draft}).eq("id", opp_id).eq("user_id", user_id).execute()
+    return {
+        "opportunity_id": opp_id,
+        "tone": valid_tone,
+        "draft": draft,
+        "action_badge": f"Drafted {valid_tone.replace('_', ' ')} for {opp.get('company') or 'role'}",
+        "ui_commands": [{"type": "highlight_opportunity", "id": opp_id, "tab": opp.get("status") or "INBOX"}],
+    }
+
+
+def generate_prep_and_bullets(db, user_id: str, opp_id: str) -> dict:
+    """Reuses cached prep_analysis or generates prep breakdown + 2 tailored resume bullets."""
+    import services
+    opp_res = db.table("opportunities").select("*").eq("id", opp_id).eq("user_id", user_id).execute()
+    if not opp_res.data:
+        raise ValueError("Opportunity not found.")
+    opp = opp_res.data[0]
+    prof_res = db.table("user_profiles").select("*").eq("user_id", user_id).execute()
+    profile = prof_res.data[0] if prof_res.data else {}
+
+    prep = opp.get("prep_analysis") if isinstance(opp.get("prep_analysis"), dict) else None
+    if not prep:
+        prep = services.generate_prep_analysis(opp, profile)
+    bullets = prep.get("tailored_bullets") if isinstance(prep, dict) else None
+    if not bullets:
+        opp_with_prep = dict(opp)
+        opp_with_prep["prep_analysis"] = prep
+        bullets = services.generate_tailored_bullets(opp_with_prep, profile)
+        if isinstance(prep, dict):
+            prep["tailored_bullets"] = bullets
+
+    db.table("opportunities").update({"prep_analysis": prep}).eq("id", opp_id).eq("user_id", user_id).execute()
+    return {
+        "opportunity_id": opp_id,
+        "prep_analysis": prep,
+        "tailored_bullets": bullets or [],
+        "action_badge": f"Generated prep & bullets for {opp.get('company') or 'role'}",
+        "ui_commands": [{"type": "highlight_opportunity", "id": opp_id, "tab": opp.get("status") or "INBOX"}],
+    }
+
+
+def set_source_type_paused(db, user_id: str, source_type: str, paused: bool = True) -> dict:
+    """Confirmation-gated bulk tool: pauses or resumes all sources of a given type for current_user_id."""
+    st = str(source_type or "").strip().upper()
+    if st not in {"TELEGRAM", "ATS", "WEB"}:
+        raise ValueError(f"Unsupported source_type '{source_type}'.")
+    rows = (
+        db.table("sources")
+        .select("id")
+        .eq("user_id", user_id)
+        .eq("source_type", st)
+        .execute()
+    ).data or []
+    db.table("sources").update({"is_paused": bool(paused)}).eq("user_id", user_id).eq("source_type", st).execute()
+    verb = "Paused" if paused else "Resumed"
+    return {
+        "source_type": st,
+        "paused": bool(paused),
+        "affected_count": len(rows),
+        "action_badge": f"{verb} {len(rows)} {st} source(s)",
+        "ui_commands": [{"type": "refresh_feed"}],
+    }
+
+
+def remove_source(db, user_id: str, source_id: str) -> dict:
+    """Confirmation-gated destructive tool: removes a single source scoped to current_user_id."""
+    if not source_id:
+        raise ValueError("source_id is required.")
+    res = db.table("sources").select("id, name").eq("id", source_id).eq("user_id", user_id).execute()
+    if not res.data:
+        raise ValueError("Source not found.")
+    name = res.data[0].get("name") or "source"
+    db.table("sources").delete().eq("id", source_id).eq("user_id", user_id).execute()
+    return {
+        "removed_id": source_id,
+        "action_badge": f"Removed source: {name}",
+        "ui_commands": [{"type": "refresh_feed"}],
+    }
+
+
+def cleanup_inbox(db, user_id: str) -> dict:
+    """Confirmation-gated bulk tool: archives expired or < min_alert_score INBOX opportunities."""
+    prof_res = db.table("user_profiles").select("min_alert_score").eq("user_id", user_id).execute()
+    min_score = int((prof_res.data[0].get("min_alert_score") if prof_res.data else None) or 60)
+    rows = (
+        db.table("opportunities")
+        .select("id, match_score, application_deadline")
+        .eq("user_id", user_id)
+        .eq("status", "INBOX")
+        .execute()
+    ).data or []
+
+    now_iso = datetime.now(timezone.utc).date().isoformat()
+    to_archive: list[str] = []
+    for r in rows:
+        score = int(r.get("match_score") or 0)
+        dl = r.get("application_deadline")
+        is_expired = bool(dl and str(dl)[:10] < now_iso)
+        if is_expired or score < min_score:
+            to_archive.append(r["id"])
+
+    for oid in to_archive:
+        db.table("opportunities").update({"status": "DISMISSED"}).eq("id", oid).eq("user_id", user_id).execute()
+
+    return {
+        "cleaned_count": len(to_archive),
+        "min_alert_score": min_score,
+        "action_badge": f"Archived {len(to_archive)} expired/low-match lead(s)",
+        "ui_commands": [{"type": "refresh_feed"}],
+    }
+
+
+def execute_destructive_tool(db, user_id: str, action: str, params: Optional[dict] = None) -> dict:
+    """Executes only whitelisted confirmation-gated destructive/bulk tools."""
+    if action not in DESTRUCTIVE_TOOL_NAMES:
+        raise ValueError(f"Action '{action}' is not in the destructive-tool whitelist.")
+    safe_params = dict(params or {})
+    safe_params.pop("user_id", None)
+    safe_params.pop("db", None)
+
+    if action == "set_source_type_paused":
+        return set_source_type_paused(
+            db,
+            user_id,
+            source_type=safe_params.get("source_type", "TELEGRAM"),
+            paused=bool(safe_params.get("paused", True)),
+        )
+    if action == "remove_source":
+        return remove_source(db, user_id, source_id=str(safe_params.get("source_id") or ""))
+    if action == "cleanup_inbox":
+        return cleanup_inbox(db, user_id)
+    raise ValueError(f"Destructive tool '{action}' is not handled.")
+
+
 def execute_safe_tool(db, user_id: str, name: str, args: Optional[dict] = None) -> dict:
-    """Executes only whitelisted Phase 1 safe tools with server-injected user_id."""
+    """Executes only whitelisted safe tools with server-injected user_id."""
     if name not in ALLOWED_TOOLS:
         raise ValueError(f"Tool '{name}' is not allowed.")
     safe_args = dict(args or {})
@@ -282,4 +637,51 @@ def execute_safe_tool(db, user_id: str, name: str, args: Optional[dict] = None) 
         )
     if name == "list_sources":
         return list_sources(db, user_id)
+    if name == "update_preferences":
+        return update_preferences(
+            db,
+            user_id,
+            graduation_batch=safe_args.get("graduation_batch"),
+            degree_branch=safe_args.get("degree_branch"),
+            experience_level=safe_args.get("experience_level"),
+            target_exam_tracks=safe_args.get("target_exam_tracks"),
+            min_alert_score=safe_args.get("min_alert_score"),
+        )
+    if name == "set_quiet_hours":
+        return set_quiet_hours(
+            db,
+            user_id,
+            enabled=bool(safe_args.get("enabled", True)),
+            start=safe_args.get("start", "23:00"),
+            end=safe_args.get("end", "07:00"),
+        )
+    if name == "update_opportunity_status":
+        return update_opportunity_status(
+            db,
+            user_id,
+            opp_id=str(safe_args.get("opp_id") or ""),
+            status=str(safe_args.get("status") or ""),
+        )
+    if name == "update_opportunity_crm":
+        return update_opportunity_crm(
+            db,
+            user_id,
+            opp_id=str(safe_args.get("opp_id") or ""),
+            pipeline_stage=safe_args.get("pipeline_stage"),
+            next_event_date=safe_args.get("next_event_date"),
+            user_notes=safe_args.get("user_notes"),
+        )
+    if name == "draft_outreach":
+        return draft_outreach(
+            db,
+            user_id,
+            opp_id=str(safe_args.get("opp_id") or ""),
+            tone=str(safe_args.get("tone") or "linkedin_dm"),
+        )
+    if name == "generate_prep_and_bullets":
+        return generate_prep_and_bullets(
+            db,
+            user_id,
+            opp_id=str(safe_args.get("opp_id") or ""),
+        )
     raise ValueError(f"Tool '{name}' is not handled.")

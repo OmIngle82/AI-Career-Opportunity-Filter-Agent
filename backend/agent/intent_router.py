@@ -7,6 +7,28 @@ from agent import tools
 _URL_RE = re.compile(r"(https?://[^\s<>\"']+|t\.me/[A-Za-z0-9_/+]+)", re.IGNORECASE)
 _MUTE_RE = re.compile(r"^\s*(mute|block|ignore)\s+(.+?)\s*$", re.IGNORECASE)
 _UNMUTE_RE = re.compile(r"^\s*(unmute|unblock|allow)\s+(.+?)\s*$", re.IGNORECASE)
+_QUIET_DISABLE_RE = re.compile(r"\b(disable|turn\s+off|stop|clear)\s+quiet\s+hours\b", re.IGNORECASE)
+_QUIET_SET_RE = re.compile(
+    r"\bquiet\s+hours?\s+(?:from\s+)?(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*(?:to|-|–|until)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)",
+    re.IGNORECASE,
+)
+
+
+def _parse_time_to_hhmm(raw: str) -> Optional[str]:
+    s = (raw or "").strip().lower().replace(" ", "")
+    m = re.match(r"^(\d{1,2})(?::(\d{2}))?(am|pm)?$", s)
+    if not m:
+        return None
+    hour = int(m.group(1))
+    minute = int(m.group(2) or 0)
+    mer = m.group(3)
+    if mer == "pm" and hour != 12:
+        hour += 12
+    elif mer == "am" and hour == 12:
+        hour = 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return f"{hour:02d}:{minute:02d}"
 
 
 def _is_known_source_url(url: str) -> bool:
@@ -23,6 +45,66 @@ def route_tier0_intent(db, user_id: str, message: str) -> Optional[dict]:
     if not text:
         return None
     lower = text.lower()
+
+    # 0. Quiet Hours (0 LLM calls)
+    if _QUIET_DISABLE_RE.search(text):
+        res = tools.set_quiet_hours(db, user_id, enabled=False)
+        return {
+            "reply": "Done — disabled IST quiet hours. Telegram alerts will arrive immediately.",
+            "actions_taken": [res["action_badge"]],
+            "ui_commands": [],
+            "opportunities_referenced": [],
+            "confirmation_required": None,
+            "handled_by": "tier0",
+        }
+
+    m_quiet = _QUIET_SET_RE.search(text)
+    if m_quiet:
+        start_hhmm = _parse_time_to_hhmm(m_quiet.group(1))
+        end_hhmm = _parse_time_to_hhmm(m_quiet.group(2))
+        if start_hhmm and end_hhmm:
+            res = tools.set_quiet_hours(db, user_id, enabled=True, start=start_hhmm, end=end_hhmm)
+            return {
+                "reply": f"Done — IST quiet hours set from **{start_hhmm}** to **{end_hhmm}**. Alerts during this window will be queued automatically.",
+                "actions_taken": [res["action_badge"]],
+                "ui_commands": [],
+                "opportunities_referenced": [],
+                "confirmation_required": None,
+                "handled_by": "tier0",
+            }
+
+    # 0b. Destructive / Bulk Actions (always require inline Confirm/Cancel)
+    m_pause_src = re.search(r"\b(pause|stop|mute)\s+(all\s+)?(telegram|ats|web)\b", lower)
+    if m_pause_src:
+        src_type = m_pause_src.group(3).upper()
+        return {
+            "reply": f"Please confirm if you want me to pause all **{src_type}** sources.",
+            "actions_taken": [],
+            "ui_commands": [],
+            "opportunities_referenced": [],
+            "confirmation_required": {
+                "action": "set_source_type_paused",
+                "params": {"source_type": src_type, "paused": True},
+                "title": f"Pause all {src_type} sources?",
+                "description": f"I will stop syncing every {src_type} source in your watchlist until you resume them.",
+            },
+            "handled_by": "tier0",
+        }
+
+    if re.search(r"\b(clean|cleanup|clean\s+up|archive)\s+(my\s+)?(inbox|expired|low[- ]match)\b", lower):
+        return {
+            "reply": "Please confirm before I archive expired and low-match leads from your Inbox.",
+            "actions_taken": [],
+            "ui_commands": [],
+            "opportunities_referenced": [],
+            "confirmation_required": {
+                "action": "cleanup_inbox",
+                "params": {},
+                "title": "Clean up your Inbox?",
+                "description": "Archives Inbox items that are past their deadline or below your minimum match score.",
+            },
+            "handled_by": "tier0",
+        }
 
     # 1. Mute / Unmute keyword
     m_unmute = _UNMUTE_RE.match(text)

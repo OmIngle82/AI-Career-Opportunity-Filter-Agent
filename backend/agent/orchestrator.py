@@ -225,7 +225,18 @@ def run_agent_chat(db, user_id: str, message: str) -> dict:
         "- get_top_opportunities {\"status\": \"INBOX\"|\"SAVED\"|\"APPLIED\"|null, \"keyword\": str|null, \"limit\": 1..8}\n"
         "- add_source {\"url\": str, \"name\": str|null}\n"
         "- update_muted_keywords {\"add\": [str], \"remove\": [str]}\n"
-        "- list_sources {}\n\n"
+        "- list_sources {}\n"
+        "- update_preferences {\"graduation_batch\": str|null, \"degree_branch\": str|null, \"experience_level\": str|null, \"target_exam_tracks\": [str]|null, \"min_alert_score\": int|null}\n"
+        "- set_quiet_hours {\"enabled\": bool, \"start\": \"HH:MM\", \"end\": \"HH:MM\"}\n"
+        "- update_opportunity_status {\"opp_id\": str, \"status\": \"SAVED\"|\"APPLIED\"|\"DISMISSED\"}\n"
+        "- update_opportunity_crm {\"opp_id\": str, \"pipeline_stage\": \"APPLIED\"|\"OA\"|\"INTERVIEW\"|\"OFFER\"|\"REJECTED\", \"next_event_date\": str|null, \"user_notes\": str|null}\n"
+        "- draft_outreach {\"opp_id\": str, \"tone\": \"linkedin_dm\"|\"referral_request\"|\"cold_email\"}\n"
+        "- generate_prep_and_bullets {\"opp_id\": str}\n\n"
+        "Destructive/bulk actions (NEVER execute directly; return in confirmation_required):\n"
+        "- set_source_type_paused {\"source_type\": \"TELEGRAM\"|\"ATS\"|\"WEB\", \"paused\": bool}\n"
+        "- remove_source {\"source_id\": str}\n"
+        "- cleanup_inbox {}\n"
+        "Format: confirmation_required = {\"action\": \"...\", \"params\": {...}, \"title\": \"...\", \"description\": \"...\"}\n\n"
         "Optional ui_commands you may emit:\n"
         "- {\"type\": \"highlight_opportunity\", \"id\": \"<opp_id>\", \"tab\": \"INBOX\"|\"SAVED\"|\"APPLIED\"}\n"
         "- {\"type\": \"switch_tab\", \"tab\": \"INBOX\"|\"SAVED\"|\"APPLIED\"}\n"
@@ -242,12 +253,22 @@ def run_agent_chat(db, user_id: str, message: str) -> dict:
         _persist_turn(db, conv, user_id, clean_msg, fallback)
         return fallback
 
-    # 4. Execute whitelisted tool calls (max 2 per turn)
+    # 4. Execute whitelisted tool calls (max 2 per turn); gate destructive tools behind confirmation
     actions_taken: list[str] = []
     ui_commands: list[dict] = list(envelope.ui_commands or [])
     opps_referenced: list[dict] = []
+    confirmation_required = envelope.confirmation_required
 
     for call in (envelope.tool_calls or [])[:_MAX_TOOL_CALLS_PER_TURN]:
+        if call.name in tools.DESTRUCTIVE_TOOL_NAMES:
+            if not confirmation_required:
+                confirmation_required = {
+                    "action": call.name,
+                    "params": dict(call.args or {}),
+                    "title": f"Confirm {call.name.replace('_', ' ')}?",
+                    "description": "This action modifies or archives multiple items. Please confirm to proceed.",
+                }
+            continue
         if call.name not in tools.ALLOWED_TOOLS:
             print(f"[Agent Security] Rejected unknown tool call: {call.name}")
             continue
@@ -261,6 +282,12 @@ def run_agent_chat(db, user_id: str, message: str) -> dict:
                 opps_referenced.extend(t_res["opportunities"][:3])
         except Exception as te:
             print(f"[Agent Tool Error] {call.name}: {te}")
+
+    # Normalize confirmation_required to drop any non-whitelisted action
+    if isinstance(confirmation_required, dict):
+        c_action = confirmation_required.get("action")
+        if c_action not in tools.DESTRUCTIVE_TOOL_NAMES:
+            confirmation_required = None
 
     # If the LLM didn't call a tool, still surface top matched opps referenced in the reply
     if not opps_referenced:
@@ -278,9 +305,77 @@ def run_agent_chat(db, user_id: str, message: str) -> dict:
         "actions_taken": actions_taken,
         "ui_commands": ui_commands,
         "opportunities_referenced": opps_referenced[:3],
-        "confirmation_required": envelope.confirmation_required,
+        "confirmation_required": confirmation_required,
         "conversation_id": conv.get("id"),
         "handled_by": "tier1_llm",
     }
     _persist_turn(db, conv, user_id, clean_msg, result)
+    return result
+
+
+def confirm_agent_action(
+    db,
+    user_id: str,
+    conversation_id: Optional[str],
+    action: str,
+    params: Optional[dict],
+    approved: bool,
+) -> dict:
+    """Executes or cancels a whitelisted destructive/bulk action confirmed by the user."""
+    if action not in tools.DESTRUCTIVE_TOOL_NAMES:
+        raise ValueError(f"Action '{action}' is not allowed.")
+
+    conv = None
+    if conversation_id:
+        c_res = (
+            db.table("agent_conversations")
+            .select("*")
+            .eq("id", conversation_id)
+            .eq("user_id", user_id)
+            .limit(1)
+            .execute()
+        )
+        if c_res.data:
+            conv = c_res.data[0]
+    if not conv:
+        conv = get_or_create_conversation(db, user_id)
+
+    if not approved:
+        result = {
+            "reply": "Cancelled — no changes made.",
+            "actions_taken": [],
+            "ui_commands": [],
+            "opportunities_referenced": [],
+            "confirmation_required": None,
+            "conversation_id": conv.get("id"),
+            "handled_by": "confirmation",
+            "approved": False,
+        }
+    else:
+        exec_res = tools.execute_destructive_tool(db, user_id, action, params or {})
+        badge = exec_res.get("action_badge") or f"Completed {action}"
+        ui_cmds = exec_res.get("ui_commands") or [{"type": "refresh_feed"}]
+        result = {
+            "reply": f"Done — {badge}.",
+            "actions_taken": [badge],
+            "ui_commands": ui_cmds,
+            "opportunities_referenced": [],
+            "confirmation_required": None,
+            "conversation_id": conv.get("id"),
+            "handled_by": "confirmation",
+            "approved": True,
+        }
+
+    try:
+        if conv.get("id"):
+            db.table("agent_messages").insert({
+                "conversation_id": conv["id"],
+                "user_id": user_id,
+                "role": "assistant",
+                "content": result["reply"],
+                "actions_taken": result["actions_taken"],
+                "ui_commands": result["ui_commands"],
+            }).execute()
+    except Exception as e:
+        print(f"[Agent Confirm Persist Warning] {e}")
     return result

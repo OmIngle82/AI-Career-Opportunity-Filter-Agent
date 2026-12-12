@@ -350,6 +350,13 @@ export interface AgentOppRef {
   status?: "INBOX" | "SAVED" | "APPLIED" | "DISMISSED";
 }
 
+export interface AgentConfirmationRequest {
+  action: string;
+  params: Record<string, unknown>;
+  title?: string;
+  description?: string;
+}
+
 export interface AgentMessage {
   id?: string;
   role: "user" | "assistant" | "system";
@@ -357,6 +364,8 @@ export interface AgentMessage {
   actions_taken?: string[];
   ui_commands?: AgentUiCommand[];
   opportunities_referenced?: AgentOppRef[];
+  confirmation_required?: AgentConfirmationRequest | null;
+  confirmation_resolved?: "confirmed" | "cancelled";
 }
 
 export interface AgentChatResponse {
@@ -364,12 +373,12 @@ export interface AgentChatResponse {
   actions_taken: string[];
   ui_commands: AgentUiCommand[];
   opportunities_referenced: AgentOppRef[];
-  confirmation_required?: Record<string, unknown> | null;
+  confirmation_required?: AgentConfirmationRequest | null;
   conversation_id?: string | null;
   handled_by?: string;
 }
 
-export async function fetchAgentHistory(): Promise<{ messages: AgentMessage[] }> {
+export async function fetchAgentHistory(): Promise<{ conversation?: { id?: string }; messages: AgentMessage[] }> {
   const res = await apiFetch(`/agent/history`);
   if (!res.ok) throw new Error("Failed to load agent history");
   return res.json();
@@ -384,6 +393,45 @@ export async function sendAgentChat(message: string): Promise<AgentChatResponse>
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || "Agent failed to respond");
+  }
+  return res.json();
+}
+
+export async function confirmAgentAction(payload: {
+  conversation_id?: string | null;
+  action: string;
+  params: Record<string, unknown>;
+  approved: boolean;
+}): Promise<AgentChatResponse> {
+  const res = await apiFetch(`/agent/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Failed to confirm action");
+  }
+  return res.json();
+}
+
+export async function uploadAgentResume(
+  file: File,
+  conversationId?: string | null,
+  trackName?: string
+): Promise<AgentChatResponse> {
+  const form = new FormData();
+  form.append("file", file);
+  if (conversationId) form.append("conversation_id", conversationId);
+  if (trackName) form.append("track_name", trackName);
+
+  const res = await apiFetch(`/agent/upload-resume`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Failed to upload resume PDF");
   }
   return res.json();
 }
