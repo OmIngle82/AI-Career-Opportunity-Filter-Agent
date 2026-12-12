@@ -148,7 +148,7 @@ def test_tool_whitelist_and_max_two_tools_per_turn():
 def test_graceful_sql_fallback_when_all_llms_fail():
     db = _FakeDB()
     with patch("agent.orchestrator._invoke_agent_llm", side_effect=RuntimeError("429 all providers")):
-        res = orchestrator.run_agent_chat(db, "u1", "Which job should I apply to first?")
+        res = orchestrator.run_agent_chat(db, "u1", "Compare Razorpay and Stripe for my backend resume")
         assert res["handled_by"] == "sql_fallback"
         assert "Razorpay" in res["reply"]
         assert any(c["type"] == "highlight_opportunity" and c["id"] == "opp-1" for c in res["ui_commands"])

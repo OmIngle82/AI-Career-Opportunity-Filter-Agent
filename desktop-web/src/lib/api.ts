@@ -373,6 +373,7 @@ export interface AgentMessage {
   confirmation_required?: AgentConfirmationRequest | null;
   confirmation_resolved?: "confirmed" | "cancelled";
   handled_by?: string;
+  route_tier?: "tier0_local" | "tier1_cloud";
 }
 
 export interface AgentChatResponse {
@@ -384,6 +385,7 @@ export interface AgentChatResponse {
   confirmation_required?: AgentConfirmationRequest | null;
   conversation_id?: string | null;
   handled_by?: string;
+  route_tier?: "tier0_local" | "tier1_cloud";
 }
 
 export async function fetchAgentHistory(): Promise<{ conversation?: { id?: string }; messages: AgentMessage[] }> {

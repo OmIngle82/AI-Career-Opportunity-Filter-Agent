@@ -317,6 +317,7 @@ def run_agent_chat(db, user_id: str, message: str) -> dict:
         "confirmation_required": confirmation_required,
         "conversation_id": conv.get("id"),
         "handled_by": "tier1_llm",
+        "route_tier": "tier1_cloud",
     }
     _persist_turn(db, conv, user_id, clean_msg, result)
     return result
