@@ -199,7 +199,11 @@ export default function Dashboard() {
   }, []);
 
   return (
-    <div className="min-h-screen p-3 sm:p-4 md:p-8">
+    <div
+      className={`min-h-screen p-3 sm:p-4 md:p-8 transition-[padding] duration-300 ease-out ${
+        isAgentOpen ? "md:pr-[396px] lg:pr-[424px]" : ""
+      }`}
+    >
       <div className="max-w-7xl mx-auto">
         <header className="flex items-center justify-between gap-3 mb-4 md:mb-10 sticky top-0 bg-slate-50/90 dark:bg-slate-950/90 backdrop-blur-xl z-20 py-3 md:py-4 border-b border-slate-200 dark:border-slate-800 -mx-3 px-3 sm:-mx-4 sm:px-4 md:mx-0 md:px-0">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
@@ -253,13 +257,6 @@ export default function Dashboard() {
               <Settings className="w-4 h-4" />
               <span>Preferences</span>
             </Link>
-            <button
-              onClick={() => setIsAgentOpen(true)}
-              className="flex items-center justify-center gap-2 px-4 py-2 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-semibold rounded-xl transition-all shadow-sm shadow-indigo-500/25"
-            >
-              <Sparkles className="w-4 h-4" />
-              <span>Talk to Agent</span>
-            </button>
             <button 
               onClick={() => setIsAddJobOpen(true)}
               className="flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-indigo-600 dark:text-indigo-400 font-medium rounded-xl transition-all border border-indigo-200 dark:border-indigo-800/60 shadow-sm"
@@ -731,16 +728,18 @@ export default function Dashboard() {
         })()}
       </div>
 
-      {/* Mobile Floating Talk to Agent Pill */}
-      <button
-        type="button"
-        onClick={() => setIsAgentOpen(true)}
-        className="md:hidden fixed bottom-5 right-4 z-30 inline-flex items-center gap-2 px-4 py-3 rounded-full bg-gradient-to-r from-indigo-600 to-violet-600 text-white text-xs font-bold shadow-lg shadow-indigo-600/35 active:scale-95 transition-transform"
-        aria-label="Talk to Agent"
-      >
-        <Sparkles className="w-4 h-4" />
-        <span>Talk to Agent</span>
-      </button>
+      {/* Floating AI Agent Icon Button (Lower Right, all screens) */}
+      {!isAgentOpen && (
+        <button
+          type="button"
+          onClick={() => setIsAgentOpen(true)}
+          className="fixed bottom-5 right-5 z-30 w-13 h-13 rounded-full bg-gradient-to-br from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white shadow-lg shadow-indigo-600/35 flex items-center justify-center active:scale-95 hover:scale-105 transition-all"
+          aria-label="Talk to AI Agent"
+          title="Talk to AI Agent"
+        >
+          <Sparkles className="w-6 h-6" />
+        </button>
+      )}
 
       <AgentChatDrawer
         isOpen={isAgentOpen}

@@ -220,8 +220,10 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-xs">
-      <div className="w-full max-w-md h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col">
+    <aside
+      aria-label="Career Co-Pilot Chat"
+      className="fixed top-0 right-0 z-40 h-dvh w-full md:w-[380px] lg:w-[400px] bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col"
+    >
         {/* Header */}
         <div className="flex items-center justify-between gap-2 px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -443,7 +445,6 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </aside>
   );
 }
