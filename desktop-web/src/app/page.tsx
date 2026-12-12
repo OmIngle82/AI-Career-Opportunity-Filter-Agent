@@ -199,14 +199,7 @@ export default function Dashboard() {
   }, []);
 
   return (
-    <div
-      style={{
-        transition: "margin-right 420ms cubic-bezier(0.22, 1, 0.36, 1)",
-      }}
-      className={`min-h-screen p-3 sm:p-4 md:p-8 ${
-        isAgentOpen ? "md:mr-[380px] lg:mr-[400px]" : "mr-0"
-      }`}
-    >
+    <div className="min-h-screen p-3 sm:p-4 md:p-8">
       <div className="max-w-7xl mx-auto">
         <header className="flex items-center justify-between gap-3 mb-4 md:mb-10 sticky top-0 bg-slate-50/95 dark:bg-slate-950/95 z-20 py-3 md:py-4 border-b border-slate-200 dark:border-slate-800 -mx-3 px-3 sm:-mx-4 sm:px-4 md:mx-0 md:px-0">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
