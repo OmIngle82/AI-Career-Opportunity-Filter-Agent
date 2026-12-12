@@ -6,8 +6,10 @@ import {
   AgentMessage,
   AgentOppRef,
   AgentUiCommand,
+  AgentStats,
   confirmAgentAction,
   fetchAgentHistory,
+  fetchAgentStats,
   resetAgentChat,
   sendAgentChat,
   sendAgentFeedback,
@@ -52,6 +54,7 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const [confirmingIdx, setConfirmingIdx] = useState<number | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
+  const [agentStats, setAgentStats] = useState<AgentStats | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -94,6 +97,11 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
         .finally(() => {
           if (!cancelled) setLoadingHistory(false);
         });
+      fetchAgentStats()
+        .then((st) => {
+          if (!cancelled) setAgentStats(st);
+        })
+        .catch(() => {});
     }, 380);
     return () => {
       cancelled = true;
@@ -137,6 +145,9 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
       if (res.ui_commands && res.ui_commands.length > 0) {
         onUiCommands(res.ui_commands);
       }
+      fetchAgentStats()
+        .then((st) => setAgentStats(st))
+        .catch(() => {});
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Could not reach agent";
       toast.error(msg);
@@ -192,6 +203,9 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
       if (res.ui_commands && res.ui_commands.length > 0) {
         onUiCommands(res.ui_commands);
       }
+      fetchAgentStats()
+        .then((st) => setAgentStats(st))
+        .catch(() => {});
       if (approved) {
         toast.success("Action completed");
       }
@@ -298,7 +312,17 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
             <Bot className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">Career Co-Pilot</h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">Career Co-Pilot</h2>
+              {agentStats && agentStats.total_turns > 0 && (
+                <span
+                  className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70 shrink-0"
+                  title={`Est. ~${agentStats.est_tokens_saved.toLocaleString()} tokens saved across ${agentStats.total_turns} turns`}
+                >
+                  {Math.round(agentStats.local_hit_rate_pct)}% local
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">Ask, triage &amp; manage sources</p>
           </div>
         </div>
@@ -383,11 +407,13 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
                     >
                       {m.route_tier === "tier05_distilled" || m.handled_by === "tier05_distilled"
                         ? "Learned · 0 AI calls"
-                        : m.route_tier === "tier0_local" || m.handled_by === "tier0"
-                          ? "Local · 0 AI calls"
-                          : m.handled_by === "sql_fallback"
-                            ? "SQL fallback"
-                            : "Cloud AI"}
+                        : m.route_tier === "tier0_cache" || m.handled_by === "tier0_cache"
+                          ? "Cached · 0 AI calls"
+                          : m.route_tier === "tier0_local" || m.handled_by === "tier0"
+                            ? "Local · 0 AI calls"
+                            : m.handled_by === "sql_fallback"
+                              ? "SQL fallback"
+                              : "Cloud AI"}
                     </span>
                   )}
                   {(m.actions_taken || []).map((act, aIdx) => (

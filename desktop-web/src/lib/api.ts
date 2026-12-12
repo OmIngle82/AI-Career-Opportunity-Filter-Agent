@@ -373,7 +373,7 @@ export interface AgentMessage {
   confirmation_required?: AgentConfirmationRequest | null;
   confirmation_resolved?: "confirmed" | "cancelled";
   handled_by?: string;
-  route_tier?: "tier0_local" | "tier05_distilled" | "tier1_cloud";
+  route_tier?: "tier0_local" | "tier05_distilled" | "tier0_cache" | "tier1_cloud";
   message_id?: string | null;
   user_feedback?: 1 | -1;
 }
@@ -387,8 +387,24 @@ export interface AgentChatResponse {
   confirmation_required?: AgentConfirmationRequest | null;
   conversation_id?: string | null;
   handled_by?: string;
-  route_tier?: "tier0_local" | "tier05_distilled" | "tier1_cloud";
+  route_tier?: "tier0_local" | "tier05_distilled" | "tier0_cache" | "tier1_cloud";
   message_id?: string | null;
+}
+
+export interface AgentStats {
+  tier0_local: number;
+  tier05_distilled: number;
+  tier0_cache: number;
+  tier1_cloud: number;
+  total_turns: number;
+  local_hit_rate_pct: number;
+  est_tokens_saved: number;
+}
+
+export async function fetchAgentStats(): Promise<AgentStats> {
+  const res = await apiFetch(`/agent/stats`);
+  if (!res.ok) throw new Error("Failed to load agent stats");
+  return res.json();
 }
 
 export async function fetchAgentHistory(): Promise<{ conversation?: { id?: string }; messages: AgentMessage[] }> {

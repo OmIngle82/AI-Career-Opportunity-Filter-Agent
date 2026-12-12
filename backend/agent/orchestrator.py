@@ -1,5 +1,8 @@
+import hashlib
 import json
+import re
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -16,6 +19,161 @@ _LLM_RATE_WINDOW_S = 3600
 _LLM_MAX_TURNS_PER_WINDOW = 20
 _USER_LLM_TIMESTAMPS: dict[str, list[float]] = {}
 _MAX_TOOL_CALLS_PER_TURN = 2
+
+# Short-TTL bounded read-only response cache (Phase D)
+_CACHE_MAX_ENTRIES = 100
+_CACHE_TTL_S = 600
+_RESPONSE_CACHE: "OrderedDict[tuple[str, str, str], tuple[float, dict]]" = OrderedDict()
+_READ_ONLY_TOOLS = {
+    "recommend_apply_first",
+    "get_top_opportunities",
+    "list_sources",
+    "list_search_schedules",
+}
+
+# Lightweight per-user routing telemetry (Phase D)
+_USER_STATS: dict[str, dict[str, int]] = {}
+_EST_TOKENS_PER_LOCAL_TURN = 1000
+
+_CONFIG_ONLY_RE = re.compile(
+    r"\b(sources?|channels?|feeds?|schedules?|cron|quiet\s+hours?|night|ping|alerts?|preferences?|min\s+score|batch|muted?|dealbreakers?)\b",
+    re.IGNORECASE,
+)
+_JOB_TERMS_RE = re.compile(
+    r"\b(jobs?|roles?|intern(?:ship)?s?|compan(?:y|ies)|inbox|saved|applied|apply|compare|deadline|closing|match|resume|outreach|referral|prep|offer|interview)\b",
+    re.IGNORECASE,
+)
+
+_COMPACT_TOOLS_SPEC = (
+    "Safe tools (max 2): recommend_apply_first(), get_top_opportunities(status, keyword, limit), "
+    "add_source(url, name), list_sources(), update_muted_keywords(add, remove), "
+    "update_preferences(graduation_batch, degree_branch, experience_level, target_exam_tracks, min_alert_score), "
+    "set_quiet_hours(enabled, start, end), update_opportunity_status(opp_id, status), "
+    "update_opportunity_crm(opp_id, pipeline_stage, next_event_date, user_notes), "
+    "draft_outreach(opp_id, tone), generate_prep_and_bullets(opp_id), "
+    "run_custom_search(query, location), create_search_schedule(label, query, location, interval_hours, source_mode), "
+    "list_search_schedules(), toggle_search_schedule(schedule_id, enabled).\n"
+    "Confirm-only tools (put in confirmation_required, never execute): "
+    "set_source_type_paused(source_type, paused), remove_source(source_id), "
+    "cleanup_inbox(), delete_search_schedule(schedule_id).\n"
+    "ui_commands: highlight_opportunity(id, tab), switch_tab(tab), refresh_feed()."
+)
+
+
+def _record_stat(user_id: str, route_tier: str) -> None:
+    bucket = _USER_STATS.setdefault(
+        user_id,
+        {"tier0_local": 0, "tier05_distilled": 0, "tier0_cache": 0, "tier1_cloud": 0},
+    )
+    if route_tier in bucket:
+        bucket[route_tier] += 1
+
+
+def get_agent_stats(user_id: str) -> dict:
+    bucket = _USER_STATS.get(
+        user_id,
+        {"tier0_local": 0, "tier05_distilled": 0, "tier0_cache": 0, "tier1_cloud": 0},
+    )
+    t0 = bucket["tier0_local"]
+    t05 = bucket["tier05_distilled"]
+    tc = bucket["tier0_cache"]
+    t1 = bucket["tier1_cloud"]
+    total = t0 + t05 + tc + t1
+    local_total = t0 + t05 + tc
+    hit_rate = round((local_total / total) * 100, 1) if total > 0 else 0.0
+    return {
+        "tier0_local": t0,
+        "tier05_distilled": t05,
+        "tier0_cache": tc,
+        "tier1_cloud": t1,
+        "total_turns": total,
+        "local_hit_rate_pct": hit_rate,
+        "est_tokens_saved": local_total * _EST_TOKENS_PER_LOCAL_TURN,
+    }
+
+
+def _compute_inbox_signature(db, user_id: str) -> str:
+    try:
+        rows = (
+            db.table("opportunities")
+            .select("id, status, created_at")
+            .eq("user_id", user_id)
+            .limit(100)
+            .execute()
+        ).data or []
+        parts = sorted(f"{r.get('id')}:{r.get('status')}:{r.get('created_at') or ''}" for r in rows)
+        raw = f"{len(rows)}|" + "|".join(parts)
+        return hashlib.sha256(raw.encode("utf-8", errors="ignore")).hexdigest()[:16]
+    except Exception:
+        return "0"
+
+
+def _cache_get(cache_key: tuple[str, str, str], now_ts: Optional[float] = None) -> Optional[dict]:
+    now = now_ts if now_ts is not None else time.time()
+    entry = _RESPONSE_CACHE.get(cache_key)
+    if not entry:
+        return None
+    ts, val = entry
+    if now - ts > _CACHE_TTL_S:
+        _RESPONSE_CACHE.pop(cache_key, None)
+        return None
+    _RESPONSE_CACHE.move_to_end(cache_key)
+    return dict(val)
+
+
+def _cache_set(cache_key: tuple[str, str, str], value: dict, now_ts: Optional[float] = None) -> None:
+    now = now_ts if now_ts is not None else time.time()
+    _RESPONSE_CACHE[cache_key] = (now, dict(value))
+    _RESPONSE_CACHE.move_to_end(cache_key)
+    while len(_RESPONSE_CACHE) > _CACHE_MAX_ENTRIES:
+        _RESPONSE_CACHE.popitem(last=False)
+
+
+def _select_pruned_opportunities(db, user_id: str, clean_msg: str) -> tuple[list[dict], str]:
+    """
+    Intent-aware context pruning:
+    - Config-only queries (sources/schedules/quiet hours/prefs): omit opportunities JSON entirely.
+    - Single-company queries: include only matching company row(s) with fuller detail.
+    - General queries: top 8 SQL-filtered summaries.
+    """
+    if _CONFIG_ONLY_RE.search(clean_msg) and not _JOB_TERMS_RE.search(clean_msg):
+        return [], ""
+
+    msg_low = clean_msg.lower()
+    active_rows = (
+        db.table("opportunities")
+        .select("*")
+        .eq("user_id", user_id)
+        .in_("status", ["INBOX", "SAVED", "APPLIED"])
+        .limit(100)
+        .execute()
+    ).data or []
+
+    # Detect specific company mentions in the user's message
+    company_matches = []
+    for r in active_rows:
+        comp = (r.get("company") or "").strip()
+        if len(comp) >= 3 and re.search(rf"\b{re.escape(comp.lower())}\b", msg_low):
+            company_matches.append({
+                "id": r.get("id"),
+                "title": r.get("title"),
+                "company": comp,
+                "match_score": int(r.get("match_score") or 0),
+                "status": r.get("status") or "INBOX",
+                "application_deadline": r.get("application_deadline"),
+                "stipend_or_ctc": r.get("stipend_or_ctc"),
+                "pros": r.get("pros"),
+                "cons": r.get("cons"),
+            })
+    if company_matches:
+        return company_matches[:3], f"Matched Opportunities:\n{json.dumps(company_matches[:3])}\n\n"
+
+    # Default: top 8 SQL-filtered summaries
+    top_opps_res = tools.get_top_opportunities(db, user_id, status="INBOX", limit=8)
+    context_opps = top_opps_res["opportunities"]
+    if not context_opps:
+        context_opps = tools.get_top_opportunities(db, user_id, limit=8)["opportunities"]
+    return context_opps, f"Top Opportunities (max 8):\n{json.dumps(context_opps)}\n\n"
 
 
 class AgentToolCall(BaseModel):
@@ -208,6 +366,7 @@ def run_agent_chat(db, user_id: str, message: str, force_cloud: bool = False) ->
             if not tier0_res.get("routing_pattern"):
                 norm_p, _ = distillation.normalize_for_distillation(clean_msg)
                 tier0_res["routing_pattern"] = norm_p
+            _record_stat(user_id, "tier0_local")
             tier0_res["message_id"] = _persist_turn(db, conv, user_id, clean_msg, tier0_res)
             return tier0_res
 
@@ -215,26 +374,42 @@ def run_agent_chat(db, user_id: str, message: str, force_cloud: bool = False) ->
         tier05_res = distillation.match_distilled_route(db, user_id, clean_msg)
         if tier05_res is not None:
             tier05_res["conversation_id"] = conv.get("id")
+            _record_stat(user_id, "tier05_distilled")
             tier05_res["message_id"] = _persist_turn(db, conv, user_id, clean_msg, tier05_res)
             return tier05_res
+
+        # 1c. Short-TTL Read-Only Response Cache (0 LLM calls, busts on inbox change)
+        norm_cache_msg, _ = distillation.normalize_for_distillation(clean_msg)
+        inbox_sig = _compute_inbox_signature(db, user_id)
+        cache_key = (user_id, norm_cache_msg, inbox_sig)
+        cached_reply = _cache_get(cache_key)
+        if cached_reply is not None:
+            cached_reply["conversation_id"] = conv.get("id")
+            cached_reply["route_tier"] = "tier0_cache"
+            cached_reply["handled_by"] = "tier0_cache"
+            _record_stat(user_id, "tier0_cache")
+            cached_reply["message_id"] = _persist_turn(db, conv, user_id, clean_msg, cached_reply)
+            return cached_reply
+    else:
+        norm_cache_msg, _ = distillation.normalize_for_distillation(clean_msg)
+        inbox_sig = _compute_inbox_signature(db, user_id)
+        cache_key = (user_id, norm_cache_msg, inbox_sig)
 
     # 2. Per-user LLM rate limit (20 LLM turns/hour)
     if not check_llm_rate_limit(user_id):
         fallback = build_apply_first_fallback(db, user_id, note="Hourly AI chat limit reached — here's a quick SQL recommendation")
         fallback["conversation_id"] = conv.get("id")
+        _record_stat(user_id, "tier0_local")
         fallback["message_id"] = _persist_turn(db, conv, user_id, clean_msg, fallback)
         return fallback
 
-    # 3. Build compact context (last 6 messages + <= 120w memory_summary + top 8 opps + compact profile)
+    # 3. Build compact, intent-pruned context
     prof_res = db.table("user_profiles").select("*").eq("user_id", user_id).execute()
     profile = prof_res.data[0] if prof_res.data else {}
     resume_summary = services.extract_compact_resume_summary(profile)
     prefs = profile.get("form_preferences") or {}
 
-    top_opps_res = tools.get_top_opportunities(db, user_id, status="INBOX", limit=8)
-    context_opps = top_opps_res["opportunities"]
-    if not context_opps:
-        context_opps = tools.get_top_opportunities(db, user_id, limit=8)["opportunities"]
+    context_opps, opps_block = _select_pruned_opportunities(db, user_id, clean_msg)
 
     recent_msgs = []
     if conv.get("id"):
@@ -249,47 +424,19 @@ def run_agent_chat(db, user_id: str, message: str, force_cloud: bool = False) ->
         )
         recent_msgs = list(reversed(m_res.data or []))
 
-    history_str = "\n".join(f"{m['role'].upper()}: {str(m['content'])[:260]}" for m in recent_msgs) or "No prior messages."
-    memory_summary = (conv.get("memory_summary") or "").strip() or "No prior summary."
+    history_str = "\n".join(f"{m['role'].upper()}: {str(m['content'])[:260]}" for m in recent_msgs) or "None."
+    memory_summary = (conv.get("memory_summary") or "").strip() or "None."
 
     system_prompt = (
-        "You are Career Co-Pilot, an intelligent in-app career assistant.\n"
-        "You help a student navigate their job hunt, pick what to apply to first, manage sources, and mute dealbreakers.\n"
-        "Be concise, warm, and reference ONLY the actual opportunities provided below.\n\n"
-        f"Student Profile: Batch={profile.get('graduation_batch') or 'Unspecified'} | "
-        f"Roles={prefs.get('roles') or 'Unspecified'} | Locations={prefs.get('locations') or 'Unspecified'} | "
-        f"Muted={profile.get('muted_keywords') or []}\n"
-        f"Resume Summary: {resume_summary[:600]}\n\n"
-        f"Conversation Memory: {memory_summary}\n"
-        f"Recent Turns:\n{history_str}\n\n"
-        f"Top Opportunities (pre-filtered from user's DB, max 8):\n{json.dumps(context_opps)}\n\n"
-        "Whitelisted safe tools you may request in tool_calls (MAX 2 per turn):\n"
-        "- recommend_apply_first {} : ranks top 5 INBOX/SAVED and highlights #1 on the board\n"
-        "- get_top_opportunities {\"status\": \"INBOX\"|\"SAVED\"|\"APPLIED\"|null, \"keyword\": str|null, \"limit\": 1..8}\n"
-        "- add_source {\"url\": str, \"name\": str|null}\n"
-        "- update_muted_keywords {\"add\": [str], \"remove\": [str]}\n"
-        "- list_sources {}\n"
-        "- update_preferences {\"graduation_batch\": str|null, \"degree_branch\": str|null, \"experience_level\": str|null, \"target_exam_tracks\": [str]|null, \"min_alert_score\": int|null}\n"
-        "- set_quiet_hours {\"enabled\": bool, \"start\": \"HH:MM\", \"end\": \"HH:MM\"}\n"
-        "- update_opportunity_status {\"opp_id\": str, \"status\": \"SAVED\"|\"APPLIED\"|\"DISMISSED\"}\n"
-        "- update_opportunity_crm {\"opp_id\": str, \"pipeline_stage\": \"APPLIED\"|\"OA\"|\"INTERVIEW\"|\"OFFER\"|\"REJECTED\", \"next_event_date\": str|null, \"user_notes\": str|null}\n"
-        "- draft_outreach {\"opp_id\": str, \"tone\": \"linkedin_dm\"|\"referral_request\"|\"cold_email\"}\n"
-        "- generate_prep_and_bullets {\"opp_id\": str}\n"
-        "- run_custom_search {\"query\": str, \"location\": str} : autonomous web search independent of Telegram\n"
-        "- create_search_schedule {\"label\": str, \"query\": str, \"location\": str, \"interval_hours\": 24, \"source_mode\": \"web_only\"|\"all\"}\n"
-        "- list_search_schedules {}\n"
-        "- toggle_search_schedule {\"schedule_id\": str, \"enabled\": bool}\n\n"
-        "Destructive/bulk actions (NEVER execute directly; return in confirmation_required):\n"
-        "- set_source_type_paused {\"source_type\": \"TELEGRAM\"|\"ATS\"|\"WEB\", \"paused\": bool}\n"
-        "- remove_source {\"source_id\": str}\n"
-        "- cleanup_inbox {}\n"
-        "- delete_search_schedule {\"schedule_id\": str}\n"
-        "Format: confirmation_required = {\"action\": \"...\", \"params\": {...}, \"title\": \"...\", \"description\": \"...\"}\n\n"
-        "Optional ui_commands you may emit:\n"
-        "- {\"type\": \"highlight_opportunity\", \"id\": \"<opp_id>\", \"tab\": \"INBOX\"|\"SAVED\"|\"APPLIED\"}\n"
-        "- {\"type\": \"switch_tab\", \"tab\": \"INBOX\"|\"SAVED\"|\"APPLIED\"}\n"
-        "- {\"type\": \"refresh_feed\"}\n\n"
-        f"User Message: {clean_msg}"
+        "You are Career Co-Pilot. Be concise, warm, and reference ONLY provided opportunities.\n"
+        f"Profile: Batch={profile.get('graduation_batch') or '-'} | Roles={prefs.get('roles') or '-'} | "
+        f"Loc={prefs.get('locations') or '-'} | Muted={profile.get('muted_keywords') or []}\n"
+        f"Resume: {resume_summary[:500]}\n"
+        f"Memory: {memory_summary}\n"
+        f"Recent:\n{history_str}\n\n"
+        f"{opps_block}"
+        f"{_COMPACT_TOOLS_SPEC}\n\n"
+        f"User: {clean_msg}"
     )
 
     try:
@@ -380,6 +527,16 @@ def run_agent_chat(db, user_id: str, message: str, force_cloud: bool = False) ->
         "route_tier": "tier1_cloud",
         "routing_pattern": routing_pattern,
     }
+    _record_stat(user_id, "tier1_cloud")
+
+    # Cache only read-only, non-confirmation turns
+    is_read_only = (
+        not confirmation_required
+        and all(t_name in _READ_ONLY_TOOLS for t_name, _ in executed_safe_calls)
+    )
+    if is_read_only:
+        _cache_set(cache_key, result)
+
     result["message_id"] = _persist_turn(db, conv, user_id, clean_msg, result)
     return result
 

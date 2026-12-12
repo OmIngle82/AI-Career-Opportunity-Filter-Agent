@@ -1424,6 +1424,13 @@ def agent_history(current_user_id: str = Depends(get_current_user)):
     return get_agent_history(supabase, current_user_id)
 
 
+@app.get("/agent/stats")
+def agent_stats(current_user_id: str = Depends(get_current_user)):
+    """Returns lightweight per-user local-vs-cloud routing telemetry."""
+    from agent.orchestrator import get_agent_stats
+    return get_agent_stats(current_user_id)
+
+
 @app.post("/agent/chat")
 def agent_chat(input_data: AgentChatInput, current_user_id: str = Depends(get_current_user)):
     """Runs Tier-0 deterministic router -> Tier-0.5 distilled memory -> Tier-1 LLM -> safe whitelisted tools."""

@@ -99,13 +99,15 @@ def test_cloud_single_tool_logs_and_promotes_on_second_hit():
         assert db.storage["agent_routing_examples"][0]["hit_count"] == 1
         assert db.storage["agent_routing_examples"][0]["promoted_to_local"] is False
 
-        # 2nd hit -> auto-promoted to local
+        # 2nd hit (after cache expiry) -> auto-promoted to local
+        orchestrator._RESPONSE_CACHE.clear()
         r2 = orchestrator.run_agent_chat(db, "u1", "what boards am i watching right now")
         assert r2["route_tier"] == "tier1_cloud"
         assert db.storage["agent_routing_examples"][0]["hit_count"] == 2
         assert db.storage["agent_routing_examples"][0]["promoted_to_local"] is True
 
     # 3rd hit -> MUST execute via Tier-0.5 with 0 LLM calls
+    orchestrator._RESPONSE_CACHE.clear()
     with patch.object(orchestrator, "_invoke_agent_llm", side_effect=AssertionError("LLM must NOT be called")):
         r3 = orchestrator.run_agent_chat(db, "u1", "what boards am i watching right now")
         assert r3["route_tier"] == "tier05_distilled"
