@@ -199,9 +199,15 @@ export default function Dashboard() {
   }, []);
 
   return (
-    <div className="h-dvh flex overflow-hidden">
-      <div className="flex-1 min-w-0 h-full overflow-y-auto p-3 sm:p-4 md:p-8">
-        <div className="max-w-7xl mx-auto">
+    <div
+      style={{
+        transition: "margin-right 420ms cubic-bezier(0.22, 1, 0.36, 1)",
+      }}
+      className={`min-h-screen p-3 sm:p-4 md:p-8 ${
+        isAgentOpen ? "md:mr-[380px] lg:mr-[400px]" : "mr-0"
+      }`}
+    >
+      <div className="max-w-7xl mx-auto">
         <header className="flex items-center justify-between gap-3 mb-4 md:mb-10 sticky top-0 bg-slate-50/95 dark:bg-slate-950/95 z-20 py-3 md:py-4 border-b border-slate-200 dark:border-slate-800 -mx-3 px-3 sm:-mx-4 sm:px-4 md:mx-0 md:px-0">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <Image
@@ -723,19 +729,7 @@ export default function Dashboard() {
             </>
           );
         })()}
-        </div>
       </div>
-
-      {/* Synchronized Desktop Spacer pushing the left pane smoothly */}
-      <div
-        aria-hidden="true"
-        style={{
-          transition: "width 420ms cubic-bezier(0.22, 1, 0.36, 1)",
-        }}
-        className={`hidden md:block shrink-0 h-full will-change-[width] ${
-          isAgentOpen ? "md:w-[380px] lg:w-[400px]" : "w-0"
-        }`}
-      />
 
       {/* Floating AI Agent Icon Button (Lower Right, all screens) */}
       <button

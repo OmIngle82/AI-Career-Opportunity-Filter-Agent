@@ -77,21 +77,24 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
-    fetchAgentHistory()
-      .then((data) => {
-        if (!cancelled) {
-          setMessages(data.messages || []);
-          setConversationId(data.conversation?.id ?? null);
-        }
-      })
-      .catch(() => {
-        // silent fallback for fresh chat
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingHistory(false);
-      });
+    const timer = window.setTimeout(() => {
+      fetchAgentHistory()
+        .then((data) => {
+          if (!cancelled) {
+            setMessages(data.messages || []);
+            setConversationId(data.conversation?.id ?? null);
+          }
+        })
+        .catch(() => {
+          // silent fallback for fresh chat
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingHistory(false);
+        });
+    }, 380);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [isOpen]);
 
