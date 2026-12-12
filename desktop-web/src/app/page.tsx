@@ -746,7 +746,7 @@ export default function Dashboard() {
         }}
         aria-hidden={isAgentOpen}
         tabIndex={isAgentOpen ? -1 : 0}
-        className={`fixed bottom-5 right-5 z-30 w-13 h-13 rounded-full bg-gradient-to-br from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white shadow-lg shadow-indigo-600/35 flex items-center justify-center active:scale-95 hover:scale-105 transition-all duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`fixed bottom-5 right-5 z-30 w-13 h-13 rounded-full bg-gradient-to-br from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white shadow-lg shadow-indigo-600/35 flex items-center justify-center active:scale-95 hover:scale-105 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           isAgentOpen ? "opacity-0 scale-75 pointer-events-none" : "opacity-100 scale-100"
         }`}
         aria-label="Talk to AI Agent"
