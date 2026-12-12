@@ -200,8 +200,8 @@ export default function Dashboard() {
 
   return (
     <div
-      className={`min-h-screen p-3 sm:p-4 md:p-8 transition-[margin-right] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[margin-right] ${
-        isAgentOpen ? "md:mr-[380px] lg:mr-[400px]" : "mr-0"
+      className={`min-h-screen p-3 sm:p-4 md:p-8 ${
+        isAgentOpen ? "md:mr-[380px] lg:mr-[400px]" : ""
       }`}
     >
       <div className="max-w-7xl mx-auto">

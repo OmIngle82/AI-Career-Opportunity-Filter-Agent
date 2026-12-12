@@ -247,7 +247,7 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
     <aside
       aria-label="Career Co-Pilot Chat"
       aria-hidden={!isOpen}
-      className={`fixed top-0 right-0 z-40 h-dvh w-full md:w-[380px] lg:w-[400px] bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
+      className={`fixed top-0 right-0 z-40 h-dvh w-full md:w-[380px] lg:w-[400px] bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
         isOpen ? "translate-x-0 pointer-events-auto" : "translate-x-full pointer-events-none"
       }`}
     >
