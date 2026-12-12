@@ -1408,6 +1408,12 @@ async def upload_resume(file: UploadFile = File(...), current_user_id: str = Dep
 # === Talk to Agent Co-Pilot Endpoints (Phase 1) ===
 class AgentChatInput(BaseModel):
     message: str
+    force_cloud: bool = False
+
+
+class AgentFeedbackInput(BaseModel):
+    message_id: str
+    feedback: Literal[1, -1]
 
 
 @app.get("/agent/history")
@@ -1420,13 +1426,55 @@ def agent_history(current_user_id: str = Depends(get_current_user)):
 
 @app.post("/agent/chat")
 def agent_chat(input_data: AgentChatInput, current_user_id: str = Depends(get_current_user)):
-    """Runs Tier-0 deterministic router -> Tier-1 LLM -> safe whitelisted tools."""
+    """Runs Tier-0 deterministic router -> Tier-0.5 distilled memory -> Tier-1 LLM -> safe whitelisted tools."""
     msg = (input_data.message or "").strip()
     if not msg:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
     from agent.orchestrator import run_agent_chat
     supabase = get_db()
-    return run_agent_chat(supabase, current_user_id, msg)
+    return run_agent_chat(supabase, current_user_id, msg, force_cloud=input_data.force_cloud)
+
+
+@app.post("/agent/feedback")
+def agent_feedback(input_data: AgentFeedbackInput, current_user_id: str = Depends(get_current_user)):
+    """Applies 👍 (+1) or 👎 (-1) feedback to a message's distilled routing pattern."""
+    import json as _json
+    from agent.distillation import apply_routing_feedback
+    supabase = get_db()
+    msg_res = (
+        supabase.table("agent_messages")
+        .select("id, user_id, actions_taken")
+        .eq("id", input_data.message_id)
+        .eq("user_id", current_user_id)
+        .limit(1)
+        .execute()
+    )
+    if not msg_res.data:
+        raise HTTPException(status_code=404, detail="Message not found.")
+
+    routing_pattern = None
+    route_tier = None
+    for item in (msg_res.data[0].get("actions_taken") or []):
+        if isinstance(item, str) and item.startswith("__meta__:"):
+            try:
+                meta = _json.loads(item[len("__meta__:"):])
+                routing_pattern = meta.get("routing_pattern")
+                route_tier = meta.get("route_tier")
+            except Exception:
+                pass
+
+    updated = None
+    if routing_pattern:
+        updated = apply_routing_feedback(supabase, current_user_id, routing_pattern, input_data.feedback)
+
+    return {
+        "ok": True,
+        "message_id": input_data.message_id,
+        "feedback": input_data.feedback,
+        "route_tier": route_tier,
+        "routing_pattern": routing_pattern,
+        "promoted_to_local": updated.get("promoted_to_local") if updated else None,
+    }
 
 
 @app.post("/agent/reset")

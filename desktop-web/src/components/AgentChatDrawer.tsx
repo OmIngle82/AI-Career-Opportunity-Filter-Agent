@@ -10,6 +10,7 @@ import {
   fetchAgentHistory,
   resetAgentChat,
   sendAgentChat,
+  sendAgentFeedback,
   uploadAgentResume,
 } from "@/lib/api";
 import {
@@ -23,6 +24,8 @@ import {
   ArrowUpRight,
   Paperclip,
   AlertTriangle,
+  ThumbsUp,
+  ThumbsDown,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -104,20 +107,22 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
     }
   }, [messages, loading, isOpen]);
 
-  const handleSend = async (rawText?: string) => {
+  const handleSend = async (rawText?: string, forceCloud = false) => {
     const text = (rawText ?? input).trim();
     if (!text || loading) return;
 
     setInput("");
     setMessages((prev) => [...prev, { role: "user", content: text }]);
-    setThinkingStep(0);
+    setThinkingStep(forceCloud ? 1 : 0);
     setLoading(true);
     try {
-      const res = await sendAgentChat(text);
+      const res = await sendAgentChat(text, forceCloud);
       if (res.conversation_id) setConversationId(res.conversation_id);
       setMessages((prev) => [
         ...prev,
         {
+          id: res.message_id ?? undefined,
+          message_id: res.message_id ?? null,
           role: "assistant",
           content: res.reply,
           actions_taken: res.actions_taken || [],
@@ -237,6 +242,35 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
     }
   };
 
+  const handleFeedback = async (msgIndex: number, feedback: 1 | -1) => {
+    const target = messages[msgIndex];
+    const msgId = target?.message_id || target?.id;
+    if (!target || target.user_feedback) return;
+
+    setMessages((prev) =>
+      prev.map((m, i) => (i === msgIndex ? { ...m, user_feedback: feedback } : m))
+    );
+    if (!msgId) return;
+    try {
+      await sendAgentFeedback(msgId, feedback);
+      if (feedback === 1) {
+        toast.success("Saved feedback — helps the local agent learn!");
+      }
+    } catch {
+      toast.error("Could not save feedback");
+    }
+  };
+
+  const handleAskCloudInstead = (assistantIndex: number) => {
+    // Find the preceding user message
+    for (let i = assistantIndex - 1; i >= 0; i--) {
+      if (messages[i].role === "user" && messages[i].content.trim()) {
+        handleSend(messages[i].content, true);
+        return;
+      }
+    }
+  };
+
   const handleOppChipClick = (opp: AgentOppRef) => {
     onUiCommands([
       {
@@ -334,22 +368,26 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
                 {m.content}
               </div>
 
-              {/* Inline Action Badges & Route Label */}
-              {m.role === "assistant" && ((m.actions_taken && m.actions_taken.length > 0) || m.handled_by || m.route_tier) && (
-                <div className="flex flex-wrap gap-1 mt-1.5 max-w-[88%]">
+              {/* Inline Action Badges, Route Label & Thumbs Feedback */}
+              {m.role === "assistant" && (
+                <div className="flex flex-wrap items-center gap-1 mt-1.5 max-w-[92%]">
                   {(m.route_tier || m.handled_by) && (
                     <span
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border ${
-                        m.route_tier === "tier0_local" || m.handled_by === "tier0"
-                          ? "bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/70"
-                          : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700"
+                        m.route_tier === "tier05_distilled" || m.handled_by === "tier05_distilled"
+                          ? "bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70"
+                          : m.route_tier === "tier0_local" || m.handled_by === "tier0"
+                            ? "bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/70"
+                            : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700"
                       }`}
                     >
-                      {m.route_tier === "tier0_local" || m.handled_by === "tier0"
-                        ? "Local · 0 AI calls"
-                        : m.handled_by === "sql_fallback"
-                          ? "SQL fallback"
-                          : "Cloud AI"}
+                      {m.route_tier === "tier05_distilled" || m.handled_by === "tier05_distilled"
+                        ? "Learned · 0 AI calls"
+                        : m.route_tier === "tier0_local" || m.handled_by === "tier0"
+                          ? "Local · 0 AI calls"
+                          : m.handled_by === "sql_fallback"
+                            ? "SQL fallback"
+                            : "Cloud AI"}
                     </span>
                   )}
                   {(m.actions_taken || []).map((act, aIdx) => (
@@ -361,6 +399,52 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
                       {act}
                     </span>
                   ))}
+                  {!m.confirmation_required && (
+                    <span className="inline-flex items-center gap-0.5 ml-1">
+                      <button
+                        type="button"
+                        disabled={Boolean(m.user_feedback)}
+                        onClick={() => handleFeedback(idx, 1)}
+                        className={`p-1 rounded-md transition-colors ${
+                          m.user_feedback === 1
+                            ? "text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40"
+                            : "text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 disabled:opacity-40"
+                        }`}
+                        title="Helpful"
+                        aria-label="Helpful"
+                      >
+                        <ThumbsUp className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(m.user_feedback)}
+                        onClick={() => handleFeedback(idx, -1)}
+                        className={`p-1 rounded-md transition-colors ${
+                          m.user_feedback === -1
+                            ? "text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40"
+                            : "text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-40"
+                        }`}
+                        title="Not helpful"
+                        aria-label="Not helpful"
+                      >
+                        <ThumbsDown className="w-3 h-3" />
+                      </button>
+                    </span>
+                  )}
+                  {m.user_feedback === -1 &&
+                    (m.route_tier === "tier0_local" ||
+                      m.route_tier === "tier05_distilled" ||
+                      m.handled_by === "tier0" ||
+                      m.handled_by === "tier05_distilled") && (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => handleAskCloudInstead(idx)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 disabled:opacity-50 transition-colors"
+                      >
+                        Ask Cloud AI instead
+                      </button>
+                    )}
                 </div>
               )}
 

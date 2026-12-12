@@ -195,3 +195,21 @@ CREATE TABLE IF NOT EXISTS public.agent_search_schedules (
     last_run_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- Local Agent Evolution (Phase B): Cloud-to-Local Distillation Feedback Loop
+CREATE TABLE IF NOT EXISTS public.agent_routing_examples (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL,
+    normalized_text TEXT NOT NULL,
+    intent_label TEXT NOT NULL,
+    tool_name TEXT,
+    extracted_slots JSONB DEFAULT '{}'::jsonb,
+    source TEXT NOT NULL DEFAULT 'tier1_llm',
+    user_feedback SMALLINT DEFAULT 0,
+    hit_count INTEGER DEFAULT 1,
+    promoted_to_local BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_routing_user_norm
+    ON public.agent_routing_examples (user_id, normalized_text);

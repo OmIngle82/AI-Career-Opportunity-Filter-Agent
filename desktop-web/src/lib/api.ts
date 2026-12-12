@@ -373,7 +373,9 @@ export interface AgentMessage {
   confirmation_required?: AgentConfirmationRequest | null;
   confirmation_resolved?: "confirmed" | "cancelled";
   handled_by?: string;
-  route_tier?: "tier0_local" | "tier1_cloud";
+  route_tier?: "tier0_local" | "tier05_distilled" | "tier1_cloud";
+  message_id?: string | null;
+  user_feedback?: 1 | -1;
 }
 
 export interface AgentChatResponse {
@@ -385,7 +387,8 @@ export interface AgentChatResponse {
   confirmation_required?: AgentConfirmationRequest | null;
   conversation_id?: string | null;
   handled_by?: string;
-  route_tier?: "tier0_local" | "tier1_cloud";
+  route_tier?: "tier0_local" | "tier05_distilled" | "tier1_cloud";
+  message_id?: string | null;
 }
 
 export async function fetchAgentHistory(): Promise<{ conversation?: { id?: string }; messages: AgentMessage[] }> {
@@ -394,17 +397,29 @@ export async function fetchAgentHistory(): Promise<{ conversation?: { id?: strin
   return res.json();
 }
 
-export async function sendAgentChat(message: string): Promise<AgentChatResponse> {
+export async function sendAgentChat(message: string, forceCloud = false): Promise<AgentChatResponse> {
   const res = await apiFetch(`/agent/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message }),
+    body: JSON.stringify({ message, force_cloud: forceCloud }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || "Agent failed to respond");
   }
   return res.json();
+}
+
+export async function sendAgentFeedback(messageId: string, feedback: 1 | -1): Promise<void> {
+  const res = await apiFetch(`/agent/feedback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message_id: messageId, feedback }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Failed to record feedback");
+  }
 }
 
 export async function confirmAgentAction(payload: {

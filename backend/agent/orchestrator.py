@@ -6,6 +6,7 @@ from typing import Any, Optional
 from pydantic import BaseModel, Field
 
 from agent import tools
+from agent import distillation
 from agent.intent_router import route_tier0_intent, build_apply_first_fallback
 import services
 
@@ -76,7 +77,26 @@ def get_agent_history(db, user_id: str, limit: int = 30) -> dict:
         .limit(limit)
         .execute()
     ).data or []
-    return {"conversation": conv, "messages": msgs}
+    cleaned_msgs = []
+    for m in msgs:
+        row = dict(m)
+        raw_actions = list(row.get("actions_taken") or [])
+        visible_actions = []
+        for item in raw_actions:
+            if isinstance(item, str) and item.startswith("__meta__:"):
+                try:
+                    meta = json.loads(item[len("__meta__:"):])
+                    if meta.get("route_tier"):
+                        row["route_tier"] = meta["route_tier"]
+                    if meta.get("routing_pattern"):
+                        row["routing_pattern"] = meta["routing_pattern"]
+                except Exception:
+                    pass
+            else:
+                visible_actions.append(item)
+        row["actions_taken"] = visible_actions
+        cleaned_msgs.append(row)
+    return {"conversation": conv, "messages": cleaned_msgs}
 
 
 def reset_agent_conversation(db, user_id: str) -> dict:
@@ -130,10 +150,11 @@ def _update_memory_summary(old_summary: str, user_msg: str, assistant_reply: str
     return " ".join(words)
 
 
-def _persist_turn(db, conv: dict, user_id: str, user_msg: str, result: dict) -> None:
+def _persist_turn(db, conv: dict, user_id: str, user_msg: str, result: dict) -> Optional[str]:
     conv_id = conv.get("id")
     if not conv_id:
-        return
+        return None
+    assistant_id = None
     try:
         db.table("agent_messages").insert({
             "conversation_id": conv_id,
@@ -143,14 +164,24 @@ def _persist_turn(db, conv: dict, user_id: str, user_msg: str, result: dict) -> 
             "actions_taken": [],
             "ui_commands": [],
         }).execute()
-        db.table("agent_messages").insert({
+        stored_actions = list(result.get("actions_taken") or [])
+        meta = {}
+        if result.get("route_tier"):
+            meta["route_tier"] = result["route_tier"]
+        if result.get("routing_pattern"):
+            meta["routing_pattern"] = result["routing_pattern"]
+        if meta:
+            stored_actions.append("__meta__:" + json.dumps(meta))
+        ins = db.table("agent_messages").insert({
             "conversation_id": conv_id,
             "user_id": user_id,
             "role": "assistant",
             "content": result.get("reply", ""),
-            "actions_taken": result.get("actions_taken") or [],
+            "actions_taken": stored_actions,
             "ui_commands": result.get("ui_commands") or [],
         }).execute()
+        if ins.data:
+            assistant_id = ins.data[0].get("id")
         new_summary = _update_memory_summary(conv.get("memory_summary") or "", user_msg, result.get("reply", ""))
         db.table("agent_conversations").update({
             "memory_summary": new_summary,
@@ -158,28 +189,40 @@ def _persist_turn(db, conv: dict, user_id: str, user_msg: str, result: dict) -> 
         }).eq("id", conv_id).eq("user_id", user_id).execute()
     except Exception as e:
         print(f"[Agent Persist Warning] {e}")
+    return assistant_id
 
 
-def run_agent_chat(db, user_id: str, message: str) -> dict:
+def run_agent_chat(db, user_id: str, message: str, force_cloud: bool = False) -> dict:
     """
-    Runs Tier-0 Deterministic Router -> Rate Limit -> Tier-1 LLM -> Safe Whitelisted Tools.
-    Persists conversation and returns {reply, actions_taken, ui_commands, opportunities_referenced, confirmation_required, conversation_id, handled_by}.
+    Runs Tier-0 Deterministic Router -> Tier-0.5 Distilled Memory -> Rate Limit -> Tier-1 LLM -> Safe Whitelisted Tools.
+    When force_cloud=True, bypasses Tier-0 & Tier-0.5 and logs any single safe tool call as user_correction.
     """
     conv = get_or_create_conversation(db, user_id)
     clean_msg = (message or "").strip()
 
-    # 1. Tier-0 Deterministic Router (0 LLM calls, unlimited)
-    tier0_res = route_tier0_intent(db, user_id, clean_msg)
-    if tier0_res is not None:
-        tier0_res["conversation_id"] = conv.get("id")
-        _persist_turn(db, conv, user_id, clean_msg, tier0_res)
-        return tier0_res
+    if not force_cloud:
+        # 1. Tier-0 Deterministic Router (0 LLM calls, unlimited)
+        tier0_res = route_tier0_intent(db, user_id, clean_msg)
+        if tier0_res is not None:
+            tier0_res["conversation_id"] = conv.get("id")
+            if not tier0_res.get("routing_pattern"):
+                norm_p, _ = distillation.normalize_for_distillation(clean_msg)
+                tier0_res["routing_pattern"] = norm_p
+            tier0_res["message_id"] = _persist_turn(db, conv, user_id, clean_msg, tier0_res)
+            return tier0_res
+
+        # 1b. Tier-0.5 Distilled Cloud-to-Local Pattern Cache (0 LLM calls)
+        tier05_res = distillation.match_distilled_route(db, user_id, clean_msg)
+        if tier05_res is not None:
+            tier05_res["conversation_id"] = conv.get("id")
+            tier05_res["message_id"] = _persist_turn(db, conv, user_id, clean_msg, tier05_res)
+            return tier05_res
 
     # 2. Per-user LLM rate limit (20 LLM turns/hour)
     if not check_llm_rate_limit(user_id):
         fallback = build_apply_first_fallback(db, user_id, note="Hourly AI chat limit reached — here's a quick SQL recommendation")
         fallback["conversation_id"] = conv.get("id")
-        _persist_turn(db, conv, user_id, clean_msg, fallback)
+        fallback["message_id"] = _persist_turn(db, conv, user_id, clean_msg, fallback)
         return fallback
 
     # 3. Build compact context (last 6 messages + <= 120w memory_summary + top 8 opps + compact profile)
@@ -263,6 +306,7 @@ def run_agent_chat(db, user_id: str, message: str) -> dict:
     ui_commands: list[dict] = list(envelope.ui_commands or [])
     opps_referenced: list[dict] = []
     suggested_actions: list[dict] = []
+    executed_safe_calls: list[tuple[str, dict]] = []
     confirmation_required = envelope.confirmation_required
 
     for call in (envelope.tool_calls or [])[:_MAX_TOOL_CALLS_PER_TURN]:
@@ -280,6 +324,7 @@ def run_agent_chat(db, user_id: str, message: str) -> dict:
             continue
         try:
             t_res = tools.execute_safe_tool(db, user_id, call.name, call.args)
+            executed_safe_calls.append((call.name, dict(call.args or {})))
             if t_res.get("action_badge"):
                 actions_taken.append(t_res["action_badge"])
             if t_res.get("ui_commands"):
@@ -290,6 +335,21 @@ def run_agent_chat(db, user_id: str, message: str) -> dict:
                 suggested_actions.extend(t_res["suggested_actions"])
         except Exception as te:
             print(f"[Agent Tool Error] {call.name}: {te}")
+
+    # Distill single successful safe tool call for Cloud-to-Local learning
+    routing_pattern = None
+    if len(executed_safe_calls) == 1 and not confirmation_required:
+        t_name, t_args = executed_safe_calls[0]
+        logged = distillation.log_cloud_routing_example(
+            db,
+            user_id,
+            clean_msg,
+            tool_name=t_name,
+            tool_args=t_args,
+            source="user_correction" if force_cloud else "tier1_llm",
+        )
+        if logged:
+            routing_pattern = logged.get("normalized_text")
 
     # Normalize confirmation_required to drop any non-whitelisted action
     if isinstance(confirmation_required, dict):
@@ -318,8 +378,9 @@ def run_agent_chat(db, user_id: str, message: str) -> dict:
         "conversation_id": conv.get("id"),
         "handled_by": "tier1_llm",
         "route_tier": "tier1_cloud",
+        "routing_pattern": routing_pattern,
     }
-    _persist_turn(db, conv, user_id, clean_msg, result)
+    result["message_id"] = _persist_turn(db, conv, user_id, clean_msg, result)
     return result
 
 
