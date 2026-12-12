@@ -269,7 +269,7 @@ export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpda
   return (
     <div
       id={`opp-card-${opportunity.id}`}
-      className={`flex flex-col bg-white dark:bg-slate-900 rounded-2xl shadow-sm hover:shadow-md transition-all duration-300 border p-4 sm:p-5 relative overflow-hidden ${
+      className={`flex flex-col bg-white dark:bg-slate-900 rounded-2xl shadow-sm hover:shadow-md transition-[box-shadow,border-color] duration-200 border p-4 sm:p-5 relative overflow-hidden ${
         isHighlighted
           ? "border-indigo-500 ring-2 ring-indigo-500/70 shadow-lg shadow-indigo-500/20"
           : "border-slate-200/80 dark:border-slate-800"
