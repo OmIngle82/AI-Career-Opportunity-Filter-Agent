@@ -400,20 +400,24 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border ${
                         m.route_tier === "tier05_distilled" || m.handled_by === "tier05_distilled"
                           ? "bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70"
-                          : m.route_tier === "tier0_local" || m.handled_by === "tier0"
-                            ? "bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/70"
-                            : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700"
+                          : m.route_tier === "tier07_local_ml" || m.handled_by === "tier07_local_ml"
+                            ? "bg-sky-50 dark:bg-sky-950/30 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800/70"
+                            : m.route_tier === "tier0_local" || m.handled_by === "tier0"
+                              ? "bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/70"
+                              : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700"
                       }`}
                     >
                       {m.route_tier === "tier05_distilled" || m.handled_by === "tier05_distilled"
                         ? "Learned · 0 AI calls"
-                        : m.route_tier === "tier0_cache" || m.handled_by === "tier0_cache"
-                          ? "Cached · 0 AI calls"
-                          : m.route_tier === "tier0_local" || m.handled_by === "tier0"
-                            ? "Local · 0 AI calls"
-                            : m.handled_by === "sql_fallback"
-                              ? "SQL fallback"
-                              : "Cloud AI"}
+                        : m.route_tier === "tier07_local_ml" || m.handled_by === "tier07_local_ml"
+                          ? "Local ML · 0 AI calls"
+                          : m.route_tier === "tier0_cache" || m.handled_by === "tier0_cache"
+                            ? "Cached · 0 AI calls"
+                            : m.route_tier === "tier0_local" || m.handled_by === "tier0"
+                              ? "Local · 0 AI calls"
+                              : m.handled_by === "sql_fallback"
+                                ? "SQL fallback"
+                                : "Cloud AI"}
                     </span>
                   )}
                   {(m.actions_taken || []).map((act, aIdx) => (
@@ -460,8 +464,10 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
                   {m.user_feedback === -1 &&
                     (m.route_tier === "tier0_local" ||
                       m.route_tier === "tier05_distilled" ||
+                      m.route_tier === "tier07_local_ml" ||
                       m.handled_by === "tier0" ||
-                      m.handled_by === "tier05_distilled") && (
+                      m.handled_by === "tier05_distilled" ||
+                      m.handled_by === "tier07_local_ml") && (
                       <button
                         type="button"
                         disabled={loading}

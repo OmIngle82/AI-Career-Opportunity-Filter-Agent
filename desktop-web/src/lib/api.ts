@@ -373,7 +373,7 @@ export interface AgentMessage {
   confirmation_required?: AgentConfirmationRequest | null;
   confirmation_resolved?: "confirmed" | "cancelled";
   handled_by?: string;
-  route_tier?: "tier0_local" | "tier05_distilled" | "tier0_cache" | "tier1_cloud";
+  route_tier?: "tier0_local" | "tier05_distilled" | "tier07_local_ml" | "tier0_cache" | "tier1_cloud";
   message_id?: string | null;
   user_feedback?: 1 | -1;
 }
@@ -387,13 +387,14 @@ export interface AgentChatResponse {
   confirmation_required?: AgentConfirmationRequest | null;
   conversation_id?: string | null;
   handled_by?: string;
-  route_tier?: "tier0_local" | "tier05_distilled" | "tier0_cache" | "tier1_cloud";
+  route_tier?: "tier0_local" | "tier05_distilled" | "tier07_local_ml" | "tier0_cache" | "tier1_cloud";
   message_id?: string | null;
 }
 
 export interface AgentStats {
   tier0_local: number;
   tier05_distilled: number;
+  tier07_local_ml: number;
   tier0_cache: number;
   tier1_cloud: number;
   total_turns: number;

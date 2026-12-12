@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from agent import tools
 from agent import distillation
+from agent import local_classifier
 from agent.intent_router import route_tier0_intent, build_apply_first_fallback
 import services
 
@@ -63,7 +64,7 @@ _COMPACT_TOOLS_SPEC = (
 def _record_stat(user_id: str, route_tier: str) -> None:
     bucket = _USER_STATS.setdefault(
         user_id,
-        {"tier0_local": 0, "tier05_distilled": 0, "tier0_cache": 0, "tier1_cloud": 0},
+        {"tier0_local": 0, "tier05_distilled": 0, "tier07_local_ml": 0, "tier0_cache": 0, "tier1_cloud": 0},
     )
     if route_tier in bucket:
         bucket[route_tier] += 1
@@ -72,18 +73,20 @@ def _record_stat(user_id: str, route_tier: str) -> None:
 def get_agent_stats(user_id: str) -> dict:
     bucket = _USER_STATS.get(
         user_id,
-        {"tier0_local": 0, "tier05_distilled": 0, "tier0_cache": 0, "tier1_cloud": 0},
+        {"tier0_local": 0, "tier05_distilled": 0, "tier07_local_ml": 0, "tier0_cache": 0, "tier1_cloud": 0},
     )
     t0 = bucket["tier0_local"]
     t05 = bucket["tier05_distilled"]
+    t07 = bucket["tier07_local_ml"]
     tc = bucket["tier0_cache"]
     t1 = bucket["tier1_cloud"]
-    total = t0 + t05 + tc + t1
-    local_total = t0 + t05 + tc
+    total = t0 + t05 + t07 + tc + t1
+    local_total = t0 + t05 + t07 + tc
     hit_rate = round((local_total / total) * 100, 1) if total > 0 else 0.0
     return {
         "tier0_local": t0,
         "tier05_distilled": t05,
+        "tier07_local_ml": t07,
         "tier0_cache": tc,
         "tier1_cloud": t1,
         "total_turns": total,
@@ -377,6 +380,14 @@ def run_agent_chat(db, user_id: str, message: str, force_cloud: bool = False) ->
             _record_stat(user_id, "tier05_distilled")
             tier05_res["message_id"] = _persist_turn(db, conv, user_id, clean_msg, tier05_res)
             return tier05_res
+
+        # 1b2. Tier-0.7 Pure-Python TF-IDF Local Classifier (0 LLM calls, strict >= 0.82 gate)
+        tier07_res = local_classifier.route_tier07_local_ml(db, user_id, clean_msg)
+        if tier07_res is not None:
+            tier07_res["conversation_id"] = conv.get("id")
+            _record_stat(user_id, "tier07_local_ml")
+            tier07_res["message_id"] = _persist_turn(db, conv, user_id, clean_msg, tier07_res)
+            return tier07_res
 
         # 1c. Short-TTL Read-Only Response Cache (0 LLM calls, busts on inbox change)
         norm_cache_msg, _ = distillation.normalize_for_distillation(clean_msg)

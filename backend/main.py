@@ -1473,6 +1473,8 @@ def agent_feedback(input_data: AgentFeedbackInput, current_user_id: str = Depend
     updated = None
     if routing_pattern:
         updated = apply_routing_feedback(supabase, current_user_id, routing_pattern, input_data.feedback)
+    from agent.local_classifier import invalidate_user_classifier
+    invalidate_user_classifier(current_user_id)
 
     return {
         "ok": True,

@@ -91,7 +91,10 @@ def test_cloud_single_tool_logs_and_promotes_on_second_hit():
         reply="Here are the boards you are tracking.",
         tool_calls=[orchestrator.AgentToolCall(name="list_sources", args={})],
     )
-    with patch.object(orchestrator, "_invoke_agent_llm", return_value=fake_env):
+    with (
+        patch.object(orchestrator, "_invoke_agent_llm", return_value=fake_env),
+        patch.object(orchestrator.local_classifier, "route_tier07_local_ml", return_value=None),
+    ):
         # 1st hit -> logged, not yet promoted
         r1 = orchestrator.run_agent_chat(db, "u1", "what boards am i watching right now")
         assert r1["route_tier"] == "tier1_cloud"
@@ -126,6 +129,7 @@ def test_thumbs_feedback_promotes_and_demotes_and_force_cloud_logs_correction():
         with (
             patch.object(main, "get_db", return_value=db),
             patch.object(orchestrator, "_invoke_agent_llm", return_value=fake_env),
+            patch.object(orchestrator.local_classifier, "route_tier07_local_ml", return_value=None),
         ):
             client = TestClient(main.app)
             r_chat = client.post("/agent/chat", json={"message": "check my tracked boards please"})
