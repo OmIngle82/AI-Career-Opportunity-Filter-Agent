@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { cleanupInbox, fetchOpportunities, fetchOpportunitiesInsights, OpportunitiesInsights, Opportunity, PipelineStage, apiFetch } from "@/lib/api";
+import { AgentUiCommand, cleanupInbox, fetchOpportunities, fetchOpportunitiesInsights, OpportunitiesInsights, Opportunity, PipelineStage, apiFetch } from "@/lib/api";
 import OpportunityCard from "@/components/OpportunityCard";
 import AddSourceModal from "@/components/AddSourceModal";
 import AddJobModal from "@/components/AddJobModal";
+import AgentChatDrawer from "@/components/AgentChatDrawer";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { 
   Loader2, 
@@ -58,6 +59,8 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isAddJobOpen, setIsAddJobOpen] = useState(false);
+  const [isAgentOpen, setIsAgentOpen] = useState(false);
+  const [highlightedOppId, setHighlightedOppId] = useState<string | null>(null);
   const [insights, setInsights] = useState<OpportunitiesInsights | null>(null);
   const [showInsights, setShowInsights] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -83,6 +86,31 @@ export default function Dashboard() {
     setOpportunities((prev) =>
       prev.map((opp) => (opp.id === id ? { ...opp, ...updated } : opp))
     );
+  };
+
+  const handleAgentUiCommands = (cmds: AgentUiCommand[]) => {
+    for (const cmd of cmds) {
+      if (cmd.type === "switch_tab" && cmd.tab) {
+        setActiveStatusTab(cmd.tab);
+      } else if (cmd.type === "refresh_feed") {
+        loadData(includeLowMatches);
+      } else if (cmd.type === "highlight_opportunity" && cmd.id) {
+        const targetId = cmd.id;
+        if (cmd.tab) {
+          setActiveStatusTab(cmd.tab);
+        }
+        setHighlightedOppId(targetId);
+        setTimeout(() => {
+          document.getElementById(`opp-card-${targetId}`)?.scrollIntoView({
+            behavior: "smooth",
+            block: "center",
+          });
+        }, 120);
+        setTimeout(() => {
+          setHighlightedOppId((prev) => (prev === targetId ? null : prev));
+        }, 3120);
+      }
+    }
   };
 
   const handleCleanInbox = async () => {
@@ -225,6 +253,13 @@ export default function Dashboard() {
               <Settings className="w-4 h-4" />
               <span>Preferences</span>
             </Link>
+            <button
+              onClick={() => setIsAgentOpen(true)}
+              className="flex items-center justify-center gap-2 px-4 py-2 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-semibold rounded-xl transition-all shadow-sm shadow-indigo-500/25"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>Talk to Agent</span>
+            </button>
             <button 
               onClick={() => setIsAddJobOpen(true)}
               className="flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-indigo-600 dark:text-indigo-400 font-medium rounded-xl transition-all border border-indigo-200 dark:border-indigo-800/60 shadow-sm"
@@ -686,6 +721,7 @@ export default function Dashboard() {
                       opportunity={opp} 
                       onStatusChange={handleStatusChange} 
                       onCrmUpdate={handleCrmUpdate}
+                      isHighlighted={highlightedOppId === opp.id}
                     />
                   ))}
                 </div>
@@ -694,6 +730,23 @@ export default function Dashboard() {
           );
         })()}
       </div>
+
+      {/* Mobile Floating Talk to Agent Pill */}
+      <button
+        type="button"
+        onClick={() => setIsAgentOpen(true)}
+        className="md:hidden fixed bottom-5 right-4 z-30 inline-flex items-center gap-2 px-4 py-3 rounded-full bg-gradient-to-r from-indigo-600 to-violet-600 text-white text-xs font-bold shadow-lg shadow-indigo-600/35 active:scale-95 transition-transform"
+        aria-label="Talk to Agent"
+      >
+        <Sparkles className="w-4 h-4" />
+        <span>Talk to Agent</span>
+      </button>
+
+      <AgentChatDrawer
+        isOpen={isAgentOpen}
+        onClose={() => setIsAgentOpen(false)}
+        onUiCommands={handleAgentUiCommands}
+      />
     </div>
   );
 }

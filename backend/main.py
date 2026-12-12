@@ -1402,3 +1402,35 @@ async def upload_resume(file: UploadFile = File(...), current_user_id: str = Dep
         return {"message": "Resume parsed successfully", "extracted_text": extracted}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# === Talk to Agent Co-Pilot Endpoints (Phase 1) ===
+class AgentChatInput(BaseModel):
+    message: str
+
+
+@app.get("/agent/history")
+def agent_history(current_user_id: str = Depends(get_current_user)):
+    """Returns the user's active agent conversation and recent messages."""
+    from agent.orchestrator import get_agent_history
+    supabase = get_db()
+    return get_agent_history(supabase, current_user_id)
+
+
+@app.post("/agent/chat")
+def agent_chat(input_data: AgentChatInput, current_user_id: str = Depends(get_current_user)):
+    """Runs Tier-0 deterministic router -> Tier-1 LLM -> safe whitelisted tools."""
+    msg = (input_data.message or "").strip()
+    if not msg:
+        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+    from agent.orchestrator import run_agent_chat
+    supabase = get_db()
+    return run_agent_chat(supabase, current_user_id, msg)
+
+
+@app.post("/agent/reset")
+def agent_reset(current_user_id: str = Depends(get_current_user)):
+    """Starts a fresh agent conversation."""
+    from agent.orchestrator import reset_agent_conversation
+    supabase = get_db()
+    return reset_agent_conversation(supabase, current_user_id)

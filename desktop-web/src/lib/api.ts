@@ -335,3 +335,60 @@ export async function runResumeAtsAudit(
   }
   return res.json();
 }
+
+export interface AgentUiCommand {
+  type: "highlight_opportunity" | "switch_tab" | "refresh_feed";
+  id?: string;
+  tab?: "INBOX" | "SAVED" | "APPLIED" | "DISMISSED" | "ALL";
+}
+
+export interface AgentOppRef {
+  id: string;
+  title: string;
+  company: string;
+  match_score: number;
+  status?: "INBOX" | "SAVED" | "APPLIED" | "DISMISSED";
+}
+
+export interface AgentMessage {
+  id?: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  actions_taken?: string[];
+  ui_commands?: AgentUiCommand[];
+  opportunities_referenced?: AgentOppRef[];
+}
+
+export interface AgentChatResponse {
+  reply: string;
+  actions_taken: string[];
+  ui_commands: AgentUiCommand[];
+  opportunities_referenced: AgentOppRef[];
+  confirmation_required?: Record<string, unknown> | null;
+  conversation_id?: string | null;
+  handled_by?: string;
+}
+
+export async function fetchAgentHistory(): Promise<{ messages: AgentMessage[] }> {
+  const res = await apiFetch(`/agent/history`);
+  if (!res.ok) throw new Error("Failed to load agent history");
+  return res.json();
+}
+
+export async function sendAgentChat(message: string): Promise<AgentChatResponse> {
+  const res = await apiFetch(`/agent/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Agent failed to respond");
+  }
+  return res.json();
+}
+
+export async function resetAgentChat(): Promise<void> {
+  const res = await apiFetch(`/agent/reset`, { method: "POST" });
+  if (!res.ok) throw new Error("Failed to reset chat");
+}

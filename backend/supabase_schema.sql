@@ -161,3 +161,23 @@ ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS quiet_hours_start TEXT
 ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS quiet_hours_end TEXT DEFAULT '07:00';
 ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS resume_ats_audit JSONB;
 ALTER TABLE public.opportunities ADD COLUMN IF NOT EXISTS matched_resume_track TEXT;
+
+-- Talk to Agent Co-Pilot (Phase 1)
+CREATE TABLE IF NOT EXISTS public.agent_conversations (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL,
+    title TEXT DEFAULT 'Career Co-Pilot',
+    memory_summary TEXT DEFAULT '',
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.agent_messages (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    conversation_id UUID NOT NULL REFERENCES public.agent_conversations(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    actions_taken JSONB DEFAULT '[]'::jsonb,
+    ui_commands JSONB DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);

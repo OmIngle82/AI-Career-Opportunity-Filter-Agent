@@ -30,6 +30,7 @@ interface Props {
   opportunity: Opportunity;
   onStatusChange?: (id: string, newStatus: 'INBOX' | 'SAVED' | 'APPLIED' | 'DISMISSED') => void;
   onCrmUpdate?: (id: string, updated: Partial<Opportunity>) => void;
+  isHighlighted?: boolean;
 }
 
 function formatRelativeTime(dateString: string): string {
@@ -92,7 +93,7 @@ function toLocalDatetimeValue(isoString?: string | null): string {
   }
 }
 
-export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpdate }: Props) {
+export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpdate, isHighlighted }: Props) {
   const [currentStatus, setCurrentStatus] = useState<'INBOX' | 'SAVED' | 'APPLIED' | 'DISMISSED'>(
     opportunity.status || 'INBOX'
   );
@@ -266,7 +267,14 @@ export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpda
   const examDateFormatted = opportunity.exam_date ? formatDate(opportunity.exam_date) : "";
 
   return (
-    <div className="flex flex-col bg-white dark:bg-slate-900 rounded-2xl shadow-sm hover:shadow-md transition-shadow duration-200 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 relative overflow-hidden">
+    <div
+      id={`opp-card-${opportunity.id}`}
+      className={`flex flex-col bg-white dark:bg-slate-900 rounded-2xl shadow-sm hover:shadow-md transition-all duration-300 border p-4 sm:p-5 relative overflow-hidden ${
+        isHighlighted
+          ? "border-indigo-500 ring-2 ring-indigo-500/70 shadow-lg shadow-indigo-500/20"
+          : "border-slate-200/80 dark:border-slate-800"
+      }`}
+    >
 
       {/* Top Header */}
       <div className="flex justify-between items-start mb-3 sm:mb-4 gap-3">
