@@ -156,6 +156,35 @@ def route_tier0_intent(db, user_id: str, message: str) -> Optional[dict]:
                 "handled_by": "tier0",
             }
 
+    # 3b. Show / List Scheduled Searches (0 LLM calls)
+    if any(p in lower for p in ("show my schedules", "my schedules", "my scheduled searches", "list schedules", "show schedules")):
+        res = tools.list_search_schedules(db, user_id)
+        scheds = res["schedules"]
+        if not scheds:
+            return {
+                "reply": "You don't have any recurring search schedules yet. Try **\"Search latest Pune Python internships\"** and tap **Schedule this search daily**!",
+                "actions_taken": [res["action_badge"]],
+                "ui_commands": [],
+                "opportunities_referenced": [],
+                "confirmation_required": None,
+                "suggested_actions": [],
+                "handled_by": "tier0",
+            }
+        lines = [f"You have **{len(scheds)}** search schedule(s):"]
+        for s in scheds[:10]:
+            status = "🟢 Active" if s.get("enabled", True) else "⏸ Paused"
+            loc_str = f" · {s.get('location')}" if s.get("location") else ""
+            lines.append(f"- **{s.get('label')}**{loc_str} (every {s.get('interval_hours', 24)}h) — {status}")
+        return {
+            "reply": "\n".join(lines),
+            "actions_taken": [res["action_badge"]],
+            "ui_commands": [],
+            "opportunities_referenced": [],
+            "confirmation_required": None,
+            "suggested_actions": [],
+            "handled_by": "tier0",
+        }
+
     # 3. Show / List Sources
     if any(p in lower for p in ("show my sources", "list sources", "my sources", "show sources", "what sources")):
         res = tools.list_sources(db, user_id)

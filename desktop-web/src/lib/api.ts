@@ -357,6 +357,11 @@ export interface AgentConfirmationRequest {
   description?: string;
 }
 
+export interface AgentSuggestedAction {
+  label: string;
+  message: string;
+}
+
 export interface AgentMessage {
   id?: string;
   role: "user" | "assistant" | "system";
@@ -364,6 +369,7 @@ export interface AgentMessage {
   actions_taken?: string[];
   ui_commands?: AgentUiCommand[];
   opportunities_referenced?: AgentOppRef[];
+  suggested_actions?: AgentSuggestedAction[];
   confirmation_required?: AgentConfirmationRequest | null;
   confirmation_resolved?: "confirmed" | "cancelled";
 }
@@ -373,6 +379,7 @@ export interface AgentChatResponse {
   actions_taken: string[];
   ui_commands: AgentUiCommand[];
   opportunities_referenced: AgentOppRef[];
+  suggested_actions?: AgentSuggestedAction[];
   confirmation_required?: AgentConfirmationRequest | null;
   conversation_id?: string | null;
   handled_by?: string;

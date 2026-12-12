@@ -231,11 +231,16 @@ def run_agent_chat(db, user_id: str, message: str) -> dict:
         "- update_opportunity_status {\"opp_id\": str, \"status\": \"SAVED\"|\"APPLIED\"|\"DISMISSED\"}\n"
         "- update_opportunity_crm {\"opp_id\": str, \"pipeline_stage\": \"APPLIED\"|\"OA\"|\"INTERVIEW\"|\"OFFER\"|\"REJECTED\", \"next_event_date\": str|null, \"user_notes\": str|null}\n"
         "- draft_outreach {\"opp_id\": str, \"tone\": \"linkedin_dm\"|\"referral_request\"|\"cold_email\"}\n"
-        "- generate_prep_and_bullets {\"opp_id\": str}\n\n"
+        "- generate_prep_and_bullets {\"opp_id\": str}\n"
+        "- run_custom_search {\"query\": str, \"location\": str} : autonomous web search independent of Telegram\n"
+        "- create_search_schedule {\"label\": str, \"query\": str, \"location\": str, \"interval_hours\": 24, \"source_mode\": \"web_only\"|\"all\"}\n"
+        "- list_search_schedules {}\n"
+        "- toggle_search_schedule {\"schedule_id\": str, \"enabled\": bool}\n\n"
         "Destructive/bulk actions (NEVER execute directly; return in confirmation_required):\n"
         "- set_source_type_paused {\"source_type\": \"TELEGRAM\"|\"ATS\"|\"WEB\", \"paused\": bool}\n"
         "- remove_source {\"source_id\": str}\n"
         "- cleanup_inbox {}\n"
+        "- delete_search_schedule {\"schedule_id\": str}\n"
         "Format: confirmation_required = {\"action\": \"...\", \"params\": {...}, \"title\": \"...\", \"description\": \"...\"}\n\n"
         "Optional ui_commands you may emit:\n"
         "- {\"type\": \"highlight_opportunity\", \"id\": \"<opp_id>\", \"tab\": \"INBOX\"|\"SAVED\"|\"APPLIED\"}\n"
@@ -257,6 +262,7 @@ def run_agent_chat(db, user_id: str, message: str) -> dict:
     actions_taken: list[str] = []
     ui_commands: list[dict] = list(envelope.ui_commands or [])
     opps_referenced: list[dict] = []
+    suggested_actions: list[dict] = []
     confirmation_required = envelope.confirmation_required
 
     for call in (envelope.tool_calls or [])[:_MAX_TOOL_CALLS_PER_TURN]:
@@ -280,6 +286,8 @@ def run_agent_chat(db, user_id: str, message: str) -> dict:
                 ui_commands.extend(t_res["ui_commands"])
             if t_res.get("opportunities"):
                 opps_referenced.extend(t_res["opportunities"][:3])
+            if t_res.get("suggested_actions"):
+                suggested_actions.extend(t_res["suggested_actions"])
         except Exception as te:
             print(f"[Agent Tool Error] {call.name}: {te}")
 
@@ -305,6 +313,7 @@ def run_agent_chat(db, user_id: str, message: str) -> dict:
         "actions_taken": actions_taken,
         "ui_commands": ui_commands,
         "opportunities_referenced": opps_referenced[:3],
+        "suggested_actions": suggested_actions[:4],
         "confirmation_required": confirmation_required,
         "conversation_id": conv.get("id"),
         "handled_by": "tier1_llm",

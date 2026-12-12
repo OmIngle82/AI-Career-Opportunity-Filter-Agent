@@ -181,3 +181,17 @@ CREATE TABLE IF NOT EXISTS public.agent_messages (
     ui_commands JSONB DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- Talk to Agent Co-Pilot (Phase 3): Autonomous Search Schedules
+CREATE TABLE IF NOT EXISTS public.agent_search_schedules (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL,
+    label TEXT NOT NULL,
+    query TEXT NOT NULL,
+    location TEXT DEFAULT '',
+    source_mode TEXT DEFAULT 'web_only',
+    interval_hours INTEGER DEFAULT 24,
+    enabled BOOLEAN DEFAULT TRUE,
+    last_run_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);

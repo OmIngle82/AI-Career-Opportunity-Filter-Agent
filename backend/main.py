@@ -381,6 +381,7 @@ def check_scheduler_state(trigger_tasks=True, background_tasks: BackgroundTasks 
                 run_deadline_reminder_sweep,
                 run_followup_nudge_sweep,
                 run_event_reminder_sweep,
+                run_due_agent_search_schedules,
             )
             if background_tasks:
                 for fn in sweep_fns:
@@ -1595,3 +1596,112 @@ async def agent_upload_resume(
         "pages_parsed": page_count,
         "char_count": len(extracted),
     }
+
+
+# === Talk to Agent Co-Pilot (Phase 3): Autonomous Search Schedules ===
+_agent_schedule_lock = threading.Lock()
+
+
+def run_due_agent_search_schedules() -> int:
+    """Single-flight sweep running up to 3 due recurring agent web searches."""
+    if not _agent_schedule_lock.acquire(blocking=False):
+        print("[Agent Schedule Sweep] Already running — skipping concurrent trigger.")
+        return 0
+    ran_count = 0
+    try:
+        supabase = get_db()
+        res = (
+            supabase.table("agent_search_schedules")
+            .select("*")
+            .eq("enabled", True)
+            .execute()
+        )
+        rows = res.data or []
+        now = datetime.now(timezone.utc)
+        due = []
+        for s in rows:
+            interval_h = max(6, int(s.get("interval_hours") or 24))
+            last_raw = s.get("last_run_at")
+            if not last_raw:
+                due.append(s)
+            else:
+                try:
+                    last_dt = datetime.fromisoformat(str(last_raw).replace("Z", "+00:00"))
+                    if last_dt.tzinfo is None:
+                        last_dt = last_dt.replace(tzinfo=timezone.utc)
+                    if (now - last_dt).total_seconds() >= interval_h * 3600:
+                        due.append(s)
+                except Exception:
+                    due.append(s)
+
+        from agent.tools import run_custom_search
+        for sched in due[:3]:
+            try:
+                run_custom_search(
+                    supabase,
+                    sched["user_id"],
+                    query=sched.get("query") or "",
+                    location=sched.get("location") or "",
+                    notify_telegram=True,
+                )
+                supabase.table("agent_search_schedules").update({
+                    "last_run_at": now.isoformat()
+                }).eq("id", sched["id"]).eq("user_id", sched["user_id"]).execute()
+                ran_count += 1
+            except Exception as se:
+                print(f"[Agent Schedule Run Error] {sched.get('id')}: {se}")
+    except Exception as e:
+        print(f"[Agent Schedule Sweep Warning] {e}")
+    finally:
+        _agent_schedule_lock.release()
+    return ran_count
+
+
+class AgentSchedulePatch(BaseModel):
+    enabled: Optional[bool] = None
+    label: Optional[str] = None
+    interval_hours: Optional[int] = None
+
+
+@app.get("/agent/schedules")
+def get_agent_schedules(current_user_id: str = Depends(get_current_user)):
+    """Returns recurring search schedules for the logged-in user."""
+    from agent.tools import list_search_schedules
+    supabase = get_db()
+    return list_search_schedules(supabase, current_user_id)
+
+
+@app.patch("/agent/schedules/{schedule_id}")
+def patch_agent_schedule(
+    schedule_id: str,
+    payload: AgentSchedulePatch,
+    current_user_id: str = Depends(get_current_user),
+):
+    """Updates enabled state, label, or interval on a user-owned search schedule."""
+    supabase = get_db()
+    res = (
+        supabase.table("agent_search_schedules")
+        .select("*")
+        .eq("id", schedule_id)
+        .eq("user_id", current_user_id)
+        .execute()
+    )
+    if not res.data:
+        raise HTTPException(status_code=404, detail="Schedule not found.")
+    updates: dict = {}
+    if payload.enabled is not None:
+        updates["enabled"] = bool(payload.enabled)
+    if payload.label is not None and payload.label.strip():
+        updates["label"] = payload.label.strip()[:80]
+    if payload.interval_hours is not None:
+        updates["interval_hours"] = max(6, min(168, int(payload.interval_hours)))
+    if not updates:
+        return {"schedule": res.data[0]}
+    upd = (
+        supabase.table("agent_search_schedules")
+        .update(updates)
+        .eq("id", schedule_id)
+        .eq("user_id", current_user_id)
+        .execute()
+    )
+    return {"schedule": upd.data[0] if upd.data else {**res.data[0], **updates}}

@@ -34,6 +34,8 @@ interface Props {
 
 const STARTER_CHIPS = [
   "Which job should I apply to first?",
+  "Search latest Pune Python internships",
+  "Show my schedules",
   "Show my sources",
   "Mute bond",
   "Inbox stats",
@@ -95,6 +97,7 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
           actions_taken: res.actions_taken || [],
           ui_commands: res.ui_commands || [],
           opportunities_referenced: res.opportunities_referenced || [],
+          suggested_actions: res.suggested_actions || [],
           confirmation_required: res.confirmation_required ?? null,
         },
       ]);
@@ -324,6 +327,23 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands }: Props
                       >
                         <span className="truncate max-w-[180px]">{opp.company} · {opp.match_score}</span>
                         <ArrowUpRight className="w-3 h-3 shrink-0" />
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Suggested Quick-Action Follow-Up Pills */}
+                {m.role === "assistant" && m.suggested_actions && m.suggested_actions.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mt-1.5 max-w-[92%]">
+                    {m.suggested_actions.map((act, saIdx) => (
+                      <button
+                        key={`${act.label}-${saIdx}`}
+                        type="button"
+                        disabled={loading}
+                        onClick={() => handleSend(act.message)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 disabled:opacity-50 transition-colors"
+                      >
+                        {act.label}
                       </button>
                     ))}
                   </div>

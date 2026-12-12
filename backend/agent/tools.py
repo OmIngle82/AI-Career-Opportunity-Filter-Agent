@@ -255,13 +255,21 @@ ALLOWED_TOOLS = {
     "update_opportunity_crm": None,
     "draft_outreach": None,
     "generate_prep_and_bullets": None,
+    "run_custom_search": None,
+    "create_search_schedule": None,
+    "list_search_schedules": None,
+    "toggle_search_schedule": None,
 }
 
 DESTRUCTIVE_TOOL_NAMES = {
     "set_source_type_paused",
     "remove_source",
     "cleanup_inbox",
+    "delete_search_schedule",
 }
+
+_MAX_ACTIVE_SCHEDULES_PER_USER = 5
+_MAX_CUSTOM_SEARCH_URLS = 8
 
 
 def update_preferences(
@@ -585,6 +593,300 @@ def cleanup_inbox(db, user_id: str) -> dict:
     }
 
 
+def _fetch_ddg_candidates(search_query: str, max_results: int = _MAX_CUSTOM_SEARCH_URLS) -> list[dict]:
+    """Lightweight DuckDuckGo search wrapper (no browser, capped at 8 results)."""
+    from duckduckgo_search import DDGS
+    results = []
+    with DDGS() as ddgs:
+        for r in ddgs.text(search_query, max_results=max_results):
+            url = (r.get("href") or r.get("url") or "").strip()
+            if not url:
+                continue
+            results.append({
+                "title": (r.get("title") or "").strip(),
+                "url": url,
+                "snippet": (r.get("body") or r.get("snippet") or "").strip(),
+            })
+    return results[:max_results]
+
+
+def run_custom_search(
+    db,
+    user_id: str,
+    query: str,
+    location: str = "",
+    notify_telegram: bool = False,
+) -> dict:
+    """
+    Autonomous lightweight web search independent of Telegram.
+    Uses DuckDuckGo + httpx (10s timeout, max 8 URLs, no Playwright) and existing
+    mute/canonical-URL/fuzzy-dedup/LLM evaluation pipeline.
+    """
+    import httpx
+    import services
+
+    clean_query = (query or "").strip()
+    if not clean_query:
+        raise ValueError("Search query cannot be empty.")
+    clean_loc = (location or "").strip()
+
+    prof_res = db.table("user_profiles").select("*").eq("user_id", user_id).execute()
+    profile = prof_res.data[0] if prof_res.data else {"user_id": user_id}
+    min_alert_score = int(profile.get("min_alert_score") or 60)
+
+    loc_part = f" {clean_loc}" if clean_loc else ""
+    ddg_query = (
+        f'{clean_query}{loc_part} '
+        '(site:myworkdayjobs.com OR site:greenhouse.io OR site:lever.co '
+        'OR site:ashbyhq.com OR site:naukri.com OR "careers")'
+    )
+
+    try:
+        candidates = _fetch_ddg_candidates(ddg_query, max_results=_MAX_CUSTOM_SEARCH_URLS)
+    except Exception as e:
+        return {
+            "opportunities": [],
+            "saved_count": 0,
+            "query": clean_query,
+            "location": clean_loc,
+            "action_badge": "Web search unavailable",
+            "ui_commands": [],
+            "suggested_actions": [],
+            "error": str(e),
+        }
+
+    saved_opps: list[dict] = []
+    seen_urls: set[str] = set()
+
+    with httpx.Client(timeout=10.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
+        for cand in candidates[:_MAX_CUSTOM_SEARCH_URLS]:
+            raw_url = cand.get("url") or ""
+            norm_url = services.normalize_canonical_url(raw_url)
+            if not norm_url or norm_url in seen_urls:
+                continue
+            seen_urls.add(norm_url)
+
+            title = cand.get("title") or ""
+            snippet = cand.get("snippet") or ""
+
+            # Pre-LLM mute keyword guard
+            if services.matches_muted_keywords(profile, f"{title} {snippet}", "", norm_url):
+                continue
+
+            # Pre-LLM fuzzy/URL dedup
+            if services.is_fuzzy_duplicate(db, user_id, title, "", apply_url=norm_url):
+                continue
+
+            page_text = f"{title}\n{snippet}"
+            try:
+                resp = client.get(raw_url)
+                if resp.status_code == 200 and resp.text:
+                    # Lightweight tag stripping without heavy DOM allocation
+                    import re as _re
+                    cleaned = _re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", resp.text[:40000])
+                    cleaned = _re.sub(r"(?s)<[^>]+>", " ", cleaned)
+                    cleaned = _re.sub(r"\s+", " ", cleaned).strip()
+                    if len(cleaned) > 120:
+                        page_text = f"{title}\n{snippet}\n{cleaned[:3500]}"
+            except Exception:
+                # Fallback cleanly to DDG snippet on timeout/403
+                pass
+
+            try:
+                evals = services.extract_and_evaluate_opportunities(
+                    raw_text=page_text,
+                    link_dict=f"Apply URL: {norm_url}",
+                    profile=profile,
+                    schedule=[],
+                    source_url=norm_url,
+                    source_name="Agent Web Search",
+                )
+            except Exception as ee:
+                print(f"[Agent Search Eval Error] {norm_url}: {ee}")
+                continue
+
+            for ev in evals or []:
+                ev_data = ev.model_dump() if hasattr(ev, "model_dump") else dict(ev)
+                ev_title = ev_data.get("title") or title or "Untitled Role"
+                ev_company = ev_data.get("company") or "Unknown Company"
+                ev_url = services.normalize_canonical_url(ev_data.get("apply_url") or norm_url)
+
+                if services.is_fuzzy_duplicate(db, user_id, ev_title, ev_company, apply_url=ev_url):
+                    continue
+
+                insert_row = {
+                    "user_id": user_id,
+                    "title": ev_title,
+                    "company": ev_company,
+                    "match_score": int(ev_data.get("match_score") or 0),
+                    "status": "INBOX",
+                    "apply_url": ev_url,
+                    "source_url": norm_url,
+                    "description": ev_data.get("summary") or snippet,
+                    "stipend_or_ctc": ev_data.get("stipend_or_ctc"),
+                    "application_deadline": ev_data.get("application_deadline"),
+                    "tags": (ev_data.get("tags") or [])[:6],
+                    "is_official_source": any(
+                        d in ev_url.lower()
+                        for d in ("myworkdayjobs.com", "greenhouse.io", "lever.co", "ashbyhq.com")
+                    ),
+                }
+                if ev_data.get("matched_resume_track"):
+                    insert_row["matched_resume_track"] = ev_data["matched_resume_track"]
+
+                ins = db.table("opportunities").insert(insert_row).execute()
+                row = ins.data[0] if ins.data else insert_row
+                saved_opps.append(row)
+
+                if notify_telegram and int(row.get("match_score") or 0) >= min_alert_score:
+                    try:
+                        import notifier
+                        notifier.async_send_telegram_bot_alert(row, profile)
+                    except Exception as ne:
+                        print(f"[Agent Search Notify Warning] {ne}")
+
+    saved_opps.sort(key=lambda r: int(r.get("match_score") or 0), reverse=True)
+    summaries = [_format_opp_summary(r) for r in saved_opps[:5]]
+
+    ui_commands: list[dict] = []
+    if summaries:
+        ui_commands.append({"type": "refresh_feed"})
+        if summaries[0].get("id"):
+            ui_commands.append({
+                "type": "highlight_opportunity",
+                "id": summaries[0]["id"],
+                "tab": "INBOX",
+            })
+
+    schedule_cmd = f"Schedule search for {clean_query}" + (f" in {clean_loc}" if clean_loc else "") + " daily"
+    suggested_actions = [
+        {"label": "Schedule this search daily", "message": schedule_cmd},
+        {"label": "Pause Telegram channels", "message": "Pause all Telegram sources"},
+    ]
+
+    return {
+        "opportunities": summaries,
+        "saved_count": len(saved_opps),
+        "query": clean_query,
+        "location": clean_loc,
+        "action_badge": f"Web search saved {len(saved_opps)} new lead(s)",
+        "ui_commands": ui_commands,
+        "suggested_actions": suggested_actions,
+    }
+
+
+def create_search_schedule(
+    db,
+    user_id: str,
+    label: str,
+    query: str,
+    location: str = "",
+    interval_hours: int = 24,
+    source_mode: str = "web_only",
+) -> dict:
+    """Creates a recurring agent search schedule (capped at 5 active schedules per user)."""
+    clean_query = (query or "").strip()
+    if not clean_query:
+        raise ValueError("Schedule query is required.")
+    clean_label = (label or clean_query).strip()[:80]
+    clean_loc = (location or "").strip()[:60]
+    safe_interval = max(6, min(168, int(interval_hours or 24)))
+    safe_mode = source_mode if source_mode in {"web_only", "all"} else "web_only"
+
+    existing = (
+        db.table("agent_search_schedules")
+        .select("id, enabled")
+        .eq("user_id", user_id)
+        .execute()
+    ).data or []
+    active_count = sum(1 for s in existing if s.get("enabled", True))
+    if active_count >= _MAX_ACTIVE_SCHEDULES_PER_USER:
+        raise ValueError(f"You already have {_MAX_ACTIVE_SCHEDULES_PER_USER} active schedules (max limit). Pause or delete one first.")
+
+    ins = db.table("agent_search_schedules").insert({
+        "user_id": user_id,
+        "label": clean_label,
+        "query": clean_query,
+        "location": clean_loc,
+        "source_mode": safe_mode,
+        "interval_hours": safe_interval,
+        "enabled": True,
+    }).execute()
+    sched = ins.data[0] if ins.data else {
+        "label": clean_label,
+        "query": clean_query,
+        "location": clean_loc,
+        "interval_hours": safe_interval,
+        "enabled": True,
+    }
+    return {
+        "schedule": sched,
+        "action_badge": f"Scheduled '{clean_label}' every {safe_interval}h",
+        "ui_commands": [],
+    }
+
+
+def list_search_schedules(db, user_id: str) -> dict:
+    """Lists all recurring search schedules for current_user_id."""
+    rows = (
+        db.table("agent_search_schedules")
+        .select("*")
+        .eq("user_id", user_id)
+        .execute()
+    ).data or []
+    return {
+        "schedules": rows,
+        "action_badge": f"Listed {len(rows)} schedule(s)",
+        "ui_commands": [],
+    }
+
+
+def toggle_search_schedule(db, user_id: str, schedule_id: str, enabled: bool) -> dict:
+    """Enables or pauses a user-owned search schedule."""
+    if not schedule_id:
+        raise ValueError("schedule_id is required.")
+    res = (
+        db.table("agent_search_schedules")
+        .select("id, label")
+        .eq("id", schedule_id)
+        .eq("user_id", user_id)
+        .execute()
+    )
+    if not res.data:
+        raise ValueError("Schedule not found.")
+    label = res.data[0].get("label") or "schedule"
+    db.table("agent_search_schedules").update({"enabled": bool(enabled)}).eq("id", schedule_id).eq("user_id", user_id).execute()
+    verb = "Resumed" if enabled else "Paused"
+    return {
+        "schedule_id": schedule_id,
+        "enabled": bool(enabled),
+        "action_badge": f"{verb} schedule: {label}",
+        "ui_commands": [],
+    }
+
+
+def delete_search_schedule(db, user_id: str, schedule_id: str) -> dict:
+    """Confirmation-gated destructive tool: deletes a recurring search schedule."""
+    if not schedule_id:
+        raise ValueError("schedule_id is required.")
+    res = (
+        db.table("agent_search_schedules")
+        .select("id, label")
+        .eq("id", schedule_id)
+        .eq("user_id", user_id)
+        .execute()
+    )
+    if not res.data:
+        raise ValueError("Schedule not found.")
+    label = res.data[0].get("label") or "schedule"
+    db.table("agent_search_schedules").delete().eq("id", schedule_id).eq("user_id", user_id).execute()
+    return {
+        "deleted_id": schedule_id,
+        "action_badge": f"Deleted schedule: {label}",
+        "ui_commands": [],
+    }
+
+
 def execute_destructive_tool(db, user_id: str, action: str, params: Optional[dict] = None) -> dict:
     """Executes only whitelisted confirmation-gated destructive/bulk tools."""
     if action not in DESTRUCTIVE_TOOL_NAMES:
@@ -604,6 +906,8 @@ def execute_destructive_tool(db, user_id: str, action: str, params: Optional[dic
         return remove_source(db, user_id, source_id=str(safe_params.get("source_id") or ""))
     if action == "cleanup_inbox":
         return cleanup_inbox(db, user_id)
+    if action == "delete_search_schedule":
+        return delete_search_schedule(db, user_id, schedule_id=str(safe_params.get("schedule_id") or ""))
     raise ValueError(f"Destructive tool '{action}' is not handled.")
 
 
@@ -683,5 +987,31 @@ def execute_safe_tool(db, user_id: str, name: str, args: Optional[dict] = None) 
             db,
             user_id,
             opp_id=str(safe_args.get("opp_id") or ""),
+        )
+    if name == "run_custom_search":
+        return run_custom_search(
+            db,
+            user_id,
+            query=str(safe_args.get("query") or ""),
+            location=str(safe_args.get("location") or ""),
+        )
+    if name == "create_search_schedule":
+        return create_search_schedule(
+            db,
+            user_id,
+            label=str(safe_args.get("label") or safe_args.get("query") or "Custom Search"),
+            query=str(safe_args.get("query") or ""),
+            location=str(safe_args.get("location") or ""),
+            interval_hours=int(safe_args.get("interval_hours") or 24),
+            source_mode=str(safe_args.get("source_mode") or "web_only"),
+        )
+    if name == "list_search_schedules":
+        return list_search_schedules(db, user_id)
+    if name == "toggle_search_schedule":
+        return toggle_search_schedule(
+            db,
+            user_id,
+            schedule_id=str(safe_args.get("schedule_id") or ""),
+            enabled=bool(safe_args.get("enabled", True)),
         )
     raise ValueError(f"Tool '{name}' is not handled.")
