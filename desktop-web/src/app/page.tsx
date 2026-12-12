@@ -60,6 +60,7 @@ export default function Dashboard() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isAddJobOpen, setIsAddJobOpen] = useState(false);
   const [isAgentOpen, setIsAgentOpen] = useState(false);
+  const [hasToggledAgent, setHasToggledAgent] = useState(false);
   const [highlightedOppId, setHighlightedOppId] = useState<string | null>(null);
   const [insights, setInsights] = useState<OpportunitiesInsights | null>(null);
   const [showInsights, setShowInsights] = useState(false);
@@ -204,7 +205,15 @@ export default function Dashboard() {
         isAgentOpen ? "md:mr-[380px] lg:mr-[400px]" : ""
       }`}
     >
-      <div className="max-w-7xl mx-auto">
+      <div
+        className={`max-w-7xl mx-auto ${
+          hasToggledAgent
+            ? isAgentOpen
+              ? "agent-settle-open"
+              : "agent-settle-close"
+            : ""
+        }`}
+      >
         <header className="flex items-center justify-between gap-3 mb-4 md:mb-10 sticky top-0 bg-slate-50/90 dark:bg-slate-950/90 backdrop-blur-xl z-20 py-3 md:py-4 border-b border-slate-200 dark:border-slate-800 -mx-3 px-3 sm:-mx-4 sm:px-4 md:mx-0 md:px-0">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <Image
@@ -729,17 +738,22 @@ export default function Dashboard() {
       </div>
 
       {/* Floating AI Agent Icon Button (Lower Right, all screens) */}
-      {!isAgentOpen && (
-        <button
-          type="button"
-          onClick={() => setIsAgentOpen(true)}
-          className="fixed bottom-5 right-5 z-30 w-13 h-13 rounded-full bg-gradient-to-br from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white shadow-lg shadow-indigo-600/35 flex items-center justify-center active:scale-95 hover:scale-105 transition-all"
-          aria-label="Talk to AI Agent"
-          title="Talk to AI Agent"
-        >
-          <Sparkles className="w-6 h-6" />
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={() => {
+          setHasToggledAgent(true);
+          setIsAgentOpen(true);
+        }}
+        aria-hidden={isAgentOpen}
+        tabIndex={isAgentOpen ? -1 : 0}
+        className={`fixed bottom-5 right-5 z-30 w-13 h-13 rounded-full bg-gradient-to-br from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white shadow-lg shadow-indigo-600/35 flex items-center justify-center active:scale-95 hover:scale-105 transition-all duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          isAgentOpen ? "opacity-0 scale-75 pointer-events-none" : "opacity-100 scale-100"
+        }`}
+        aria-label="Talk to AI Agent"
+        title="Talk to AI Agent"
+      >
+        <Sparkles className="w-6 h-6" />
+      </button>
 
       <AgentChatDrawer
         isOpen={isAgentOpen}
