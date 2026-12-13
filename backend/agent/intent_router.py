@@ -472,6 +472,33 @@ def _route_single_tier0(db, user_id: str, text: str) -> Optional[dict]:
             actions_taken=[st["action_badge"]],
         )
 
+    # 4a. Weekly Top 5 Action Briefing (0 LLM calls)
+    if re.search(r"\b(briefing|weekly\s+digest|top\s+5\s+plan|action\s+plan)\b", lower):
+        import services
+        b = services.generate_weekly_briefing(db, user_id)
+        lines = ["Here's your **Top 5 Action Briefing**:"]
+        if b.get("urgent_exams"):
+            lines.append("\n**Official Exams:**")
+            for ex in b["urgent_exams"][:3]:
+                st_lbl = str(ex.get("status_label") or "").replace("_", " ").title()
+                dl = f" · closes {ex['application_deadline']}" if ex.get("application_deadline") else ""
+                lines.append(f"- **{ex['title']}** ({st_lbl}{dl}) — {ex['official_url']}")
+        if b.get("top_jobs"):
+            lines.append("\n**Top Merit-Ranked Jobs:**")
+            for j in b["top_jobs"]:
+                lines.append(f"- **{j['title']}** @ **{j['company']}** ({j['match_score']}/100) — *{j['resume_hook']}*")
+        if b.get("top_hackathon"):
+            h = b["top_hackathon"]
+            lines.append(f"\n**Best Hackathon:** **{h['title']}** ({h['match_score']}/100)")
+        if b.get("optional_career_tip"):
+            lines.append(f"\n_{b['optional_career_tip']}_")
+        refs = [
+            {"id": j["id"], "title": j["title"], "company": j["company"], "match_score": j["match_score"], "status": "INBOX"}
+            for j in (b.get("top_jobs") or [])
+            if j.get("id")
+        ]
+        return _base_response("\n".join(lines), actions_taken=["Generated Top 5 briefing"], opportunities_referenced=refs)
+
     # 4b. Profile / Preferences / Muted Keywords Snapshot (0 LLM calls)
     if _PROFILE_SUMMARY_RE.search(clean):
         prof_res = db.table("user_profiles").select("*").eq("user_id", user_id).execute()

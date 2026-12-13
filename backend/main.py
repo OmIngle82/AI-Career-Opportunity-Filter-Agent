@@ -1431,6 +1431,14 @@ def agent_stats(current_user_id: str = Depends(get_current_user)):
     return get_agent_stats(current_user_id)
 
 
+@app.get("/agent/briefing")
+def agent_briefing(current_user_id: str = Depends(get_current_user)):
+    """Returns the user's 1-page Top 5 Action Briefing (verified exams, top jobs, hackathon, optional tip)."""
+    from services import generate_weekly_briefing
+    supabase = get_db()
+    return generate_weekly_briefing(supabase, current_user_id)
+
+
 @app.post("/agent/chat")
 def agent_chat(input_data: AgentChatInput, current_user_id: str = Depends(get_current_user)):
     """Runs Tier-0 deterministic router -> Tier-0.5 distilled memory -> Tier-1 LLM -> safe whitelisted tools."""

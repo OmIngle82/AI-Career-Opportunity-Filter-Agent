@@ -246,6 +246,8 @@ _OFFICIAL_EXAM_HOST_SUFFIXES = (
     ".gov.in",
     ".nic.in",
     ".ac.in",
+    "barcocesexam.in",
+    "nielit.in",
     "tcs.com",
     "tcsion.com",
     "iitm.ac.in",
@@ -1253,3 +1255,175 @@ def generate_tailored_bullets(opportunity: dict, profile: dict) -> list[str]:
             res = _call_openrouter_structured(prompt, TailoredBullets, temperature=0.2)
             return [b.strip() for b in (res.bullets or []) if b and b.strip()][:2]
         raise gemini_err
+
+
+_OFFICIAL_EXAMS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "official_exams.json")
+
+
+def load_official_exam_registry() -> list[dict]:
+    """Loads the curated official Indian exam registry (verified portals & cycle statuses)."""
+    try:
+        with open(_OFFICIAL_EXAMS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, list) else []
+    except Exception as e:
+        print(f"[Official Exam Registry Warning] {e}")
+        return []
+
+
+def extract_structured_resume_profile(profile: dict) -> dict:
+    """
+    Zero-LLM deterministic structured resume snapshot for richer scoring hooks & briefings.
+    NOTE: active_internship is ONLY surfaced as an optional side-note tip — it MUST NEVER
+    penalize, downgrade, or undervalue any external job, internship, exam, or hackathon.
+    """
+    raw = (profile.get("raw_resume_text") or profile.get("resume_text") or "").strip()
+    cgpa_match = re.search(r"CGPA\s*[:\-]?\s*(\d\.\d{1,2})\s*(?:/\s*10(?:\.0)?)?", raw, re.IGNORECASE)
+    cgpa = cgpa_match.group(1) if cgpa_match else None
+
+    grad_batch = str(profile.get("graduation_batch") or "").strip() or None
+    if not grad_batch:
+        m_grad = re.search(r"(?:Expected\s+)?(?:May|Jun|July|20)\s*(202[5-9])", raw, re.IGNORECASE)
+        if m_grad:
+            grad_batch = m_grad.group(1)
+
+    # Extract standout project names (lines before "| GitHub" or "| Hugging Face")
+    projects: list[str] = []
+    for line in raw.splitlines():
+        m_proj = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9\s\-().&+/]{2,42}?)\s*\|\s*(?:GitHub|Hugging Face|Live|View)", line, re.IGNORECASE)
+        if m_proj:
+            pname = m_proj.group(1).strip()
+            if pname and pname not in projects:
+                projects.append(pname)
+        if len(projects) >= 3:
+            break
+
+    # Extract active internship purely for optional career briefing note (never for scoring penalties!)
+    active_internship = None
+    m_active = re.search(r"([A-Za-z][A-Za-z\s]{2,40}Intern)\s*\|\s*([^\n|]{2,50})", raw, re.IGNORECASE)
+    if m_active and re.search(r"\bPresent\b", raw, re.IGNORECASE):
+        active_internship = f"{m_active.group(1).strip()} at {m_active.group(2).strip()}"
+    elif isinstance(profile.get("form_preferences"), dict):
+        comm = str(profile["form_preferences"].get("active_commitments") or "")
+        if "intern" in comm.lower():
+            active_internship = comm[:90]
+
+    # Top skills detected deterministically
+    skill_catalog = [
+        "Python", "SQL", "Java", "Machine Learning", "NLP", "Computer Vision",
+        "Generative AI", "TensorFlow.js", "PyTorch", "Scikit-learn", "Pandas",
+        "NumPy", "PostgreSQL", "MySQL", "Next.js", "React", "Streamlit", "FastAPI", "Docker",
+    ]
+    raw_low = raw.lower()
+    strong_skills = [s for s in skill_catalog if s.lower() in raw_low][:10]
+
+    # Gentle gap skills for ML/AI roles
+    common_ml_gaps = ["PyTorch", "LangChain", "RAG", "Docker", "AWS"]
+    gap_skills = [g for g in common_ml_gaps if g.lower() not in raw_low][:4]
+
+    return {
+        "cgpa": cgpa,
+        "graduation_batch": grad_batch,
+        "projects": projects,
+        "strong_skills": strong_skills,
+        "gap_skills": gap_skills,
+        "active_internship": active_internship,
+    }
+
+
+def generate_weekly_briefing(db, user_id: str) -> dict:
+    """
+    Builds a crisp, 1-page personalized 'Top 5 Action Briefing' strictly scoped to user_id.
+    External opportunities are ranked purely on merit (match_score + official portal + deadline)
+    — active internships are ONLY mentioned as an optional additive side-note.
+    """
+    prof_res = db.table("user_profiles").select("*").eq("user_id", user_id).execute()
+    profile = prof_res.data[0] if prof_res.data else {}
+    structured = extract_structured_resume_profile(profile)
+    tracks = set(profile.get("target_exam_tracks") or [])
+
+    # 1. Official Exams from verified registry (filtered to user's selected exam tracks if set)
+    registry = load_official_exam_registry()
+    status_order = {"OPEN": 0, "OPENING_SOON": 1, "UPCOMING": 2, "CLOSED": 3, "NOT_RELEASED": 4}
+    relevant_exams = [
+        ex for ex in registry
+        if not tracks or any(t in (ex.get("tracks") or []) for t in tracks)
+    ] or registry
+    relevant_exams.sort(key=lambda e: status_order.get(e.get("status_label", "NOT_RELEASED"), 5))
+    urgent_exams = relevant_exams[:4]
+
+    # 2. Top opportunities strictly ranked on merit (ZERO penalty for active internship)
+    opp_rows = (
+        db.table("opportunities")
+        .select("*")
+        .eq("user_id", user_id)
+        .in_("status", ["INBOX", "SAVED"])
+        .limit(100)
+        .execute()
+    ).data or []
+
+    min_score = int(profile.get("min_alert_score") or 60)
+    top_jobs_raw = [
+        r for r in opp_rows
+        if (r.get("category") or "Job") in {"Job", "Internship"}
+        and int(r.get("match_score") or 0) >= min_score
+    ]
+    top_jobs_raw.sort(
+        key=lambda r: (
+            -(1 if r.get("is_official_source") else 0),
+            -(int(r.get("match_score") or 0)),
+        )
+    )
+
+    project_hook = structured["projects"][0] if structured["projects"] else None
+    top_jobs = []
+    for r in top_jobs_raw[:3]:
+        hook = f"Pitch {project_hook}" if project_hook else "Highlight your top technical projects"
+        top_jobs.append({
+            "id": r.get("id"),
+            "title": r.get("title"),
+            "company": r.get("company"),
+            "match_score": int(r.get("match_score") or 0),
+            "is_official_source": bool(r.get("is_official_source")),
+            "apply_url": r.get("apply_url") or r.get("source_url"),
+            "application_deadline": r.get("application_deadline"),
+            "stipend_or_ctc": r.get("stipend_or_ctc"),
+            "resume_hook": hook,
+        })
+
+    hacks = [r for r in opp_rows if (r.get("category") or "") == "Hackathon" and int(r.get("match_score") or 0) >= 60]
+    hacks.sort(key=lambda r: int(r.get("match_score") or 0), reverse=True)
+    top_hackathon = None
+    if hacks:
+        h = hacks[0]
+        top_hackathon = {
+            "id": h.get("id"),
+            "title": h.get("title"),
+            "company": h.get("company"),
+            "match_score": int(h.get("match_score") or 0),
+            "apply_url": h.get("apply_url") or h.get("source_url"),
+            "application_deadline": h.get("application_deadline"),
+            "stipend_or_ctc": h.get("stipend_or_ctc"),
+        }
+
+    # Strictly optional, additive side-note (never downgrades external roles)
+    optional_tip = None
+    if structured.get("active_internship"):
+        optional_tip = (
+            f"Optional side-note: Alongside your external applications above, consider checking in "
+            f"with your manager on full-time conversion timelines ({structured['active_internship']})."
+        )
+
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "resume_snapshot": {
+            "cgpa": structured["cgpa"],
+            "graduation_batch": structured["graduation_batch"],
+            "projects": structured["projects"],
+            "gap_skills": structured["gap_skills"],
+        },
+        "urgent_exams": urgent_exams,
+        "top_jobs": top_jobs,
+        "top_hackathon": top_hackathon,
+        "optional_career_tip": optional_tip,
+    }

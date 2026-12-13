@@ -43,12 +43,12 @@ interface Props {
 }
 
 const STARTER_CHIPS = [
+  "Top 5 briefing",
   "Which job should I apply to first?",
   "Search latest Pune Python internships",
   "Show my schedules",
-  "Show my sources",
+  "Show my profile",
   "Mute bond",
-  "Inbox stats",
 ];
 
 export default function AgentChatDrawer({ isOpen, onClose, onUiCommands, opportunities = [] }: Props) {
