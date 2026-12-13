@@ -68,6 +68,93 @@ const QUICK_ACTION_GROUPS: { label: string; items: string[] }[] = [
   },
 ];
 
+function renderInlineMarkdown(text: string, isUser: boolean): React.ReactNode[] {
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s)>,]+|_[^_\n]+_|\*[^*\n]+\*)/g;
+  const parts = text.split(tokenRe);
+  return parts.map((part, i) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={i} className="font-bold">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code
+          key={i}
+          className={`px-1 py-0.5 rounded text-[11px] font-mono ${
+            isUser
+              ? "bg-white/20 text-white"
+              : "bg-slate-200/80 dark:bg-slate-700/80 text-indigo-700 dark:text-indigo-300"
+          }`}
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (/^https?:\/\//.test(part)) {
+      const cleanHref = part.replace(/[.,;]+$/, "");
+      return (
+        <a
+          key={i}
+          href={cleanHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={`underline underline-offset-2 break-all ${
+            isUser
+              ? "text-white hover:text-indigo-100"
+              : "text-indigo-600 dark:text-indigo-400 hover:text-indigo-500"
+          }`}
+        >
+          {cleanHref.replace(/^https?:\/\/(www\.)?/, "")}
+        </a>
+      );
+    }
+    if (
+      ((part.startsWith("_") && part.endsWith("_")) ||
+        (part.startsWith("*") && part.endsWith("*"))) &&
+      part.length > 2
+    ) {
+      return (
+        <em key={i} className="italic opacity-90">
+          {part.slice(1, -1)}
+        </em>
+      );
+    }
+    return <span key={i}>{part}</span>;
+  });
+}
+
+function FormattedMessage({ content, isUser }: { content: string; isUser: boolean }) {
+  const lines = (content || "").split("\n");
+  return (
+    <div className="space-y-1">
+      {lines.map((line, idx) => {
+        const trimmed = line.trim();
+        if (!trimmed) {
+          return <div key={idx} className="h-1" />;
+        }
+        if (/^[-•]\s+/.test(trimmed)) {
+          return (
+            <div key={idx} className="flex items-start gap-1.5 pl-0.5">
+              <span className={`mt-1.5 w-1 h-1 rounded-full shrink-0 ${isUser ? "bg-white/80" : "bg-indigo-500"}`} />
+              <span className="min-w-0 leading-relaxed">
+                {renderInlineMarkdown(trimmed.replace(/^[-•]\s+/, ""), isUser)}
+              </span>
+            </div>
+          );
+        }
+        return (
+          <p key={idx} className="leading-relaxed">
+            {renderInlineMarkdown(line, isUser)}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function AgentChatDrawer({ isOpen, onClose, onUiCommands, opportunities = [] }: Props) {
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [input, setInput] = useState("");
@@ -423,12 +510,12 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands, opportu
               className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}
             >
               <div
-                className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed whitespace-pre-wrap ${m.role === "user"
+                className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm ${m.role === "user"
                   ? "bg-indigo-600 text-white rounded-br-md"
                   : "bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-bl-md border border-slate-200/70 dark:border-slate-700/60"
                   }`}
               >
-                {m.content}
+                <FormattedMessage content={m.content} isUser={m.role === "user"} />
               </div>
 
               {/* Inline Action Badges, Route Label & Thumbs Feedback */}

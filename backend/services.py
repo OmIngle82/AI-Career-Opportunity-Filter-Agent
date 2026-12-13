@@ -1299,12 +1299,15 @@ def extract_structured_resume_profile(profile: dict) -> dict:
             break
 
     # Extract active internship purely for optional career briefing note (never for scoring penalties!)
+    # Use horizontal spaces only so we never bleed across section headers like "PROFESSIONAL EXPERIENCE".
     active_internship = None
-    m_active = re.search(r"([A-Za-z][A-Za-z\s]{2,40}Intern)\s*\|\s*([^\n|]{2,50})", raw, re.IGNORECASE)
+    m_active = re.search(r"^[ \t]*([A-Za-z][A-Za-z /&\-]{2,45}Intern)[ \t]*\|[ \t]*([^\n|]{2,60})", raw, re.IGNORECASE | re.MULTILINE)
     if m_active and re.search(r"\bPresent\b", raw, re.IGNORECASE):
-        active_internship = f"{m_active.group(1).strip()} at {m_active.group(2).strip()}"
+        role_clean = re.sub(r"\s+", " ", m_active.group(1)).strip()
+        comp_clean = re.sub(r"\s+", " ", m_active.group(2)).strip()
+        active_internship = f"{role_clean} at {comp_clean}"
     elif isinstance(profile.get("form_preferences"), dict):
-        comm = str(profile["form_preferences"].get("active_commitments") or "")
+        comm = str(profile["form_preferences"].get("active_commitments") or "").strip()
         if "intern" in comm.lower():
             active_internship = comm[:90]
 
@@ -1375,10 +1378,24 @@ def generate_weekly_briefing(db, user_id: str) -> dict:
         )
     )
 
-    project_hook = structured["projects"][0] if structured["projects"] else None
+    projects = structured["projects"] or []
+
+    def _pick_project_hook(title_str: str, idx: int) -> str:
+        if not projects:
+            return "Highlight your top technical projects"
+        tl = (title_str or "").lower()
+        for p in projects:
+            pl = p.lower()
+            if any(k in tl for k in ("ml", "machine learning", "ai", "vision", "cv")) and any(w in pl for w in ("crop", "vision", "ai", "ml")):
+                return f"Pitch {p}"
+            if any(k in tl for k in ("analyst", "data", "nlp", "python", "recommend")) and any(w in pl for w in ("recommend", "movie", "data")):
+                return f"Pitch {p}"
+            if any(k in tl for k in ("sde", "full stack", "web", "backend", "software", "programmer")) and any(w in pl for w in ("exam", "vault", "full")):
+                return f"Pitch {p}"
+        return f"Pitch {projects[idx % len(projects)]}"
+
     top_jobs = []
-    for r in top_jobs_raw[:3]:
-        hook = f"Pitch {project_hook}" if project_hook else "Highlight your top technical projects"
+    for idx, r in enumerate(top_jobs_raw[:3]):
         top_jobs.append({
             "id": r.get("id"),
             "title": r.get("title"),
@@ -1388,7 +1405,7 @@ def generate_weekly_briefing(db, user_id: str) -> dict:
             "apply_url": r.get("apply_url") or r.get("source_url"),
             "application_deadline": r.get("application_deadline"),
             "stipend_or_ctc": r.get("stipend_or_ctc"),
-            "resume_hook": hook,
+            "resume_hook": _pick_project_hook(r.get("title") or "", idx),
         })
 
     hacks = [r for r in opp_rows if (r.get("category") or "") == "Hackathon" and int(r.get("match_score") or 0) >= 60]
