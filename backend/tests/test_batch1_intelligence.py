@@ -121,6 +121,17 @@ def test_official_exam_registry_all_urls_valid():
         assert clean is not None, f"Official exam URL failed validation: {entry['official_url']}"
 
 
+def test_official_exam_registry_auto_computes_live_status():
+    before = {e["family"]: e["status_label"] for e in services.load_official_exam_registry(today_iso="2026-12-13")}
+    during = {e["family"]: e["status_label"] for e in services.load_official_exam_registry(today_iso="2026-12-15")}
+    after = {e["family"]: e["status_label"] for e in services.load_official_exam_registry(today_iso="2027-01-13")}
+
+    assert before["barc oces"] == "OPENING_SOON"
+    assert during["barc oces"] == "OPEN"
+    assert after["barc oces"] == "CLOSED"
+    assert before["gate"] == "CLOSED"
+
+
 def test_structured_resume_profile_extracts_hooks_without_bias():
     db = _FakeDB()
     prof = db.storage["user_profiles"][0]

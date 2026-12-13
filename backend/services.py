@@ -1260,12 +1260,33 @@ def generate_tailored_bullets(opportunity: dict, profile: dict) -> list[str]:
 _OFFICIAL_EXAMS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "official_exams.json")
 
 
-def load_official_exam_registry() -> list[dict]:
-    """Loads the curated official Indian exam registry (verified portals & cycle statuses)."""
+def _compute_exam_status_label(entry: dict, today_iso: str) -> str:
+    """
+    Auto-computes live exam status from registration_start & application_deadline
+    so BARC OCES 2027 flips automatically from OPENING_SOON -> OPEN -> CLOSED.
+    """
+    reg_start = entry.get("registration_start")
+    deadline = entry.get("application_deadline")
+    if reg_start and deadline:
+        if today_iso < reg_start:
+            return "OPENING_SOON"
+        if reg_start <= today_iso <= deadline:
+            return "OPEN"
+        return "CLOSED"
+    if deadline and today_iso > deadline:
+        return "CLOSED"
+    return entry.get("status_label") or "NOT_RELEASED"
+
+
+def load_official_exam_registry(today_iso: Optional[str] = None) -> list[dict]:
+    """Loads the curated official Indian exam registry with live date-computed status labels."""
     try:
+        ref_date = today_iso or datetime.now(timezone.utc).date().isoformat()
         with open(_OFFICIAL_EXAMS_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
-            return data if isinstance(data, list) else []
+            if not isinstance(data, list):
+                return []
+            return [{**entry, "status_label": _compute_exam_status_label(entry, ref_date)} for entry in data]
     except Exception as e:
         print(f"[Official Exam Registry Warning] {e}")
         return []
