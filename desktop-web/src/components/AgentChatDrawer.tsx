@@ -29,6 +29,8 @@ import {
   FileUp,
   Layers,
   Search,
+  ChevronDown,
+  ChevronUp,
   AlertTriangle,
   ThumbsUp,
   ThumbsDown,
@@ -51,6 +53,21 @@ const STARTER_CHIPS = [
   "Mute bond",
 ];
 
+const QUICK_ACTION_GROUPS: { label: string; items: string[] }[] = [
+  {
+    label: "Daily Focus",
+    items: ["Top 5 briefing", "Which job should I apply to first?", "What's closing soonest", "Inbox stats"],
+  },
+  {
+    label: "Search & Filters",
+    items: ["Search latest Pune Python internships", "Show python jobs", "Show remote jobs", "Mute bond"],
+  },
+  {
+    label: "Settings & Watchlist",
+    items: ["Show my profile", "Show my sources", "Show my schedules", "Stop pinging me at night"],
+  },
+];
+
 export default function AgentChatDrawer({ isOpen, onClose, onUiCommands, opportunities = [] }: Props) {
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [input, setInput] = useState("");
@@ -59,6 +76,7 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands, opportu
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showOppPicker, setShowOppPicker] = useState(false);
+  const [showQuickHelp, setShowQuickHelp] = useState(false);
   const [oppSearch, setOppSearch] = useState("");
   const [attachedOpp, setAttachedOpp] = useState<Opportunity | null>(null);
   const [confirmingIdx, setConfirmingIdx] = useState<number | null>(null);
@@ -140,6 +158,7 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands, opportu
     setAttachedOpp(null);
     setShowAttachMenu(false);
     setShowOppPicker(false);
+    setShowQuickHelp(false);
     setMessages((prev) => [...prev, { role: "user", content: displayText }]);
     setThinkingStep(forceCloud ? 1 : 0);
     setLoading(true);
@@ -595,6 +614,47 @@ export default function AgentChatDrawer({ isOpen, onClose, onUiCommands, opportu
         )}
         <div ref={bottomRef} />
       </div>
+
+      {/* Persistent Collapsible "What I can do for you" Quick Actions */}
+      {messages.length > 0 && (
+        <div className="border-t border-slate-200/80 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/70 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowQuickHelp((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
+              What I can do for you
+            </span>
+            {showQuickHelp ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+          </button>
+          {showQuickHelp && (
+            <div className="px-3 pb-2.5 max-h-48 overflow-y-auto agent-scroll space-y-2">
+              {QUICK_ACTION_GROUPS.map((group) => (
+                <div key={group.label}>
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-1">
+                    {group.label}
+                  </p>
+                  <div className="flex flex-wrap gap-1">
+                    {group.items.map((item) => (
+                      <button
+                        key={item}
+                        type="button"
+                        disabled={loading}
+                        onClick={() => handleSend(item)}
+                        className="px-2.5 py-1 rounded-full text-[11px] font-medium bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 text-slate-700 dark:text-slate-200 hover:text-indigo-700 dark:hover:text-indigo-300 border border-slate-200 dark:border-slate-700 disabled:opacity-50 transition-colors"
+                      >
+                        {item}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Input */}
       <form
