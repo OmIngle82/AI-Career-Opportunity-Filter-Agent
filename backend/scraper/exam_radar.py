@@ -30,42 +30,42 @@ MAX_PDF_PAGES = 6
 # Mapping from user_profiles.target_exam_tracks -> (label, DDG site: query)
 TRACK_QUERY_MAP = {
     "TCS NQT": [
-        ("TCS NQT / CodeVita", "TCS NQT registration 2026 2027 site:tcs.com"),
-        ("TCS CodeVita", "TCS CodeVita registration site:tcs.com"),
+        ("TCS NQT 2027", '"TCS NQT" 2027 registration notification site:tcs.com'),
+        ("TCS CodeVita", '"TCS CodeVita" 2026 2027 registration site:tcs.com'),
     ],
     "GATE": [
-        ("GATE Official", "GATE 2027 notification registration site:ac.in"),
+        ("GATE 2027 Official", '"GATE 2027" schedule registration date site:ac.in'),
     ],
     "ISRO / DRDO / BARC": [
-        ("ISRO ICRB", "ISRO ICRB recruitment scientist engineer site:isro.gov.in"),
-        ("DRDO RAC / CEPTAM", "DRDO recruitment notification scientist engineer site:drdo.gov.in"),
-        ("BARC OCES", "BARC OCES recruitment engineering site:barc.gov.in"),
+        ("ISRO ICRB 2027", '"ISRO" "ICRB" 2027 advertisement notification site:isro.gov.in'),
+        ("DRDO RAC 2027", '"DRDO" "Scientist" 2027 notification site:rac.gov.in'),
+        ("BARC OCES 2027", '"BARC OCES" 2027 registration date site:barc.gov.in'),
     ],
     "NIC / NIELIT": [
-        ("NIC / NIELIT", "NIELIT NIC scientist recruitment site:nielit.gov.in"),
+        ("NIC / NIELIT 2027", '"NIELIT" OR "NIC" scientist recruitment 2026 2027 site:nielit.gov.in'),
     ],
     "NIC / PSU": [
-        ("NIC / NIELIT", "NIELIT NIC scientist recruitment site:nielit.gov.in"),
+        ("NIC / NIELIT 2027", '"NIELIT" OR "NIC" scientist recruitment 2026 2027 site:nielit.gov.in'),
     ],
     "Infosys HackWithInfy": [
-        ("Infosys HackWithInfy", "HackWithInfy registration 2026 2027 site:infosys.com"),
+        ("Infosys HackWithInfy", '"HackWithInfy" registration 2026 2027 site:infosys.com'),
     ],
     "Off-Campus Hackathons": [
-        ("Smart India Hackathon", "Smart India Hackathon registration site:sih.gov.in"),
-        ("GSoC", "Google Summer of Code timeline site:summerofcode.withgoogle.com"),
+        ("Unstop AI/ML Hackathon", '"AI" OR "Machine Learning" hackathon 2026 2027 India site:unstop.com/hackathons'),
+        ("Devpost AI Hackathon", '"AI" OR "Machine Learning" hackathon 2027 online site:devpost.com'),
+        ("Smart India Hackathon", '"Smart India Hackathon" 2026 2027 registration site:sih.gov.in'),
     ],
 }
 
 DEFAULT_EXAM_QUERIES = [
-    ("TCS NQT / CodeVita", "TCS NQT registration 2026 2027 site:tcs.com"),
-    ("GATE Official", "GATE 2027 notification registration site:ac.in"),
-    ("ISRO ICRB", "ISRO ICRB recruitment scientist engineer site:isro.gov.in"),
-    ("DRDO RAC / CEPTAM", "DRDO recruitment notification scientist engineer site:drdo.gov.in"),
-    ("BARC OCES", "BARC OCES recruitment engineering site:barc.gov.in"),
-    ("NIC / NIELIT", "NIELIT NIC scientist recruitment site:nielit.gov.in"),
-    ("Infosys HackWithInfy", "HackWithInfy registration 2026 2027 site:infosys.com"),
-    ("Smart India Hackathon", "Smart India Hackathon registration site:sih.gov.in"),
-    ("GSoC", "Google Summer of Code timeline site:summerofcode.withgoogle.com"),
+    ("TCS NQT 2027", '"TCS NQT" 2027 registration notification site:tcs.com'),
+    ("GATE 2027 Official", '"GATE 2027" schedule registration date site:ac.in'),
+    ("ISRO ICRB 2027", '"ISRO" "ICRB" 2027 advertisement notification site:isro.gov.in'),
+    ("DRDO RAC 2027", '"DRDO" "Scientist" 2027 notification site:rac.gov.in'),
+    ("BARC OCES 2027", '"BARC OCES" 2027 registration date site:barc.gov.in'),
+    ("NIC / NIELIT 2027", '"NIELIT" OR "NIC" scientist recruitment 2026 2027 site:nielit.gov.in'),
+    ("Unstop AI/ML Hackathon", '"AI" OR "Machine Learning" hackathon 2026 2027 India site:unstop.com/hackathons'),
+    ("Devpost AI Hackathon", '"AI" OR "Machine Learning" hackathon 2027 online site:devpost.com'),
 ]
 
 
@@ -249,7 +249,9 @@ async def run_exam_radar():
 
         for label, hit_title, url, snippet in discovered_pages:
             try:
-                safe_source_url = sanitize_and_validate_apply_url(url, category="Exam")
+                is_hack = "hackathon" in label.lower()
+                url_cat = "Hackathon" if is_hack else "Exam"
+                safe_source_url = sanitize_and_validate_apply_url(url, category=url_cat)
                 if not safe_source_url:
                     print(f"[Exam Radar] Skipping non-official or invalid URL: {url}")
                     continue
@@ -292,7 +294,7 @@ async def run_exam_radar():
                         continue
                     raw_apply = eval_job.apply_url or safe_source_url
                     resolved_apply, is_official = await asyncio.to_thread(resolve_opportunity_url, raw_apply)
-                    clean_apply = sanitize_and_validate_apply_url(resolved_apply, category="Exam")
+                    clean_apply = sanitize_and_validate_apply_url(resolved_apply, category=url_cat)
                     if not clean_apply:
                         continue
                     resolved_apply = clean_apply

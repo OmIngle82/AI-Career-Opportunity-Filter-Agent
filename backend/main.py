@@ -1439,6 +1439,23 @@ def agent_briefing(current_user_id: str = Depends(get_current_user)):
     return generate_weekly_briefing(supabase, current_user_id)
 
 
+@app.get("/exams/tracker")
+def get_exams_tracker(current_user_id: str = Depends(get_current_user)):
+    """Returns verified official exams from the curated registry filtered to user's exam tracks."""
+    from services import load_official_exam_registry
+    supabase = get_db()
+    prof_res = supabase.table("user_profiles").select("target_exam_tracks").eq("user_id", current_user_id).execute()
+    tracks = set((prof_res.data[0].get("target_exam_tracks") if prof_res.data else None) or [])
+    registry = load_official_exam_registry()
+    status_order = {"OPEN": 0, "OPENING_SOON": 1, "UPCOMING": 2, "CLOSED": 3, "NOT_RELEASED": 4}
+    items = [
+        ex for ex in registry
+        if not tracks or any(t in (ex.get("tracks") or []) for t in tracks)
+    ] or registry
+    items.sort(key=lambda e: status_order.get(e.get("status_label", "NOT_RELEASED"), 5))
+    return {"exams": items}
+
+
 @app.post("/agent/chat")
 def agent_chat(input_data: AgentChatInput, current_user_id: str = Depends(get_current_user)):
     """Runs Tier-0 deterministic router -> Tier-0.5 distilled memory -> Tier-1 LLM -> safe whitelisted tools."""

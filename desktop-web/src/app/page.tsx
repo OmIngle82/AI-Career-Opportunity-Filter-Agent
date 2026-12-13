@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AgentUiCommand, cleanupInbox, fetchOpportunities, fetchOpportunitiesInsights, OpportunitiesInsights, Opportunity, PipelineStage, apiFetch } from "@/lib/api";
+import { AgentUiCommand, cleanupInbox, fetchOfficialExamTracker, fetchOpportunities, fetchOpportunitiesInsights, OfficialExamTrackerItem, OpportunitiesInsights, Opportunity, PipelineStage, apiFetch } from "@/lib/api";
 import OpportunityCard from "@/components/OpportunityCard";
 import AddSourceModal from "@/components/AddSourceModal";
 import AddJobModal from "@/components/AddJobModal";
@@ -26,7 +26,9 @@ import {
   ArrowUpDown,
   BarChart3,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  ExternalLink,
+  ShieldCheck
 } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
@@ -63,6 +65,7 @@ export default function Dashboard() {
   const [highlightedOppId, setHighlightedOppId] = useState<string | null>(null);
   const [insights, setInsights] = useState<OpportunitiesInsights | null>(null);
   const [showInsights, setShowInsights] = useState(false);
+  const [examTracker, setExamTracker] = useState<OfficialExamTrackerItem[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isCrawling, setIsCrawling] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -169,6 +172,7 @@ export default function Dashboard() {
       const data = await fetchOpportunities(lowMatches);
       setOpportunities(data);
       fetchOpportunitiesInsights().then(setInsights).catch(() => {});
+      fetchOfficialExamTracker().then(setExamTracker).catch(() => {});
     } catch (err: unknown) {
       console.error("Failed to load opportunities:", err);
       setError("Failed to connect to the backend server. Please ensure the FastAPI backend is running.");
@@ -650,6 +654,75 @@ export default function Dashboard() {
                       )}
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Verified Official Exam Tracker Strip (shown when Exams filter is selected) */}
+              {activeFilter === 'Exam' && examTracker.length > 0 && (
+                <div className="mb-5 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-br from-indigo-50/80 to-cyan-50/60 dark:from-indigo-950/30 dark:to-cyan-950/20 border border-indigo-200/80 dark:border-indigo-800/60">
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <div className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-indigo-900 dark:text-indigo-200">
+                      <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span>Verified Official Exam Tracker</span>
+                    </div>
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                      Curated Portals
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {examTracker.map((ex) => {
+                      const st = ex.status_label;
+                      const badgeCls =
+                        st === 'OPEN'
+                          ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
+                          : st === 'OPENING_SOON'
+                            ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+                            : st === 'UPCOMING'
+                              ? "bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300 border-cyan-200 dark:border-cyan-800"
+                              : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400 border-slate-200 dark:border-slate-700";
+                      return (
+                        <div
+                          key={ex.family}
+                          className="flex flex-col justify-between gap-2 p-3 rounded-xl bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="text-xs font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                                {ex.title}
+                              </p>
+                              <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-bold uppercase border shrink-0 ${badgeCls}`}>
+                                {st.replace('_', ' ')}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {ex.organization}
+                            </p>
+                            {(ex.registration_start || ex.application_deadline || ex.exam_date) && (
+                              <p className="text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+                                {ex.registration_start ? `Opens ${ex.registration_start}` : ""}
+                                {ex.application_deadline ? ` · Closes ${ex.application_deadline}` : ""}
+                                {ex.exam_date ? ` · Exam ${ex.exam_date}` : ""}
+                              </p>
+                            )}
+                            {ex.stipend_or_ctc && (
+                              <p className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                {ex.stipend_or_ctc}
+                              </p>
+                            )}
+                          </div>
+                          <a
+                            href={ex.official_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 transition-colors"
+                          >
+                            <span>Official Portal</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 

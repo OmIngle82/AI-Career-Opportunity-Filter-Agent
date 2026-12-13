@@ -40,7 +40,7 @@ def test_pdf_parser_caps_and_size_abort():
 def test_profile_driven_exam_queries():
     q_custom = select_exam_queries_for_profile({"target_exam_tracks": ["GATE", "TCS NQT"]})
     labels = [lbl for lbl, _ in q_custom]
-    assert "GATE Official" in labels and "TCS NQT / CodeVita" in labels
+    assert "GATE 2027 Official" in labels and "TCS NQT 2027" in labels
     assert "ISRO ICRB" not in labels
 
 

@@ -408,6 +408,27 @@ export async function fetchAgentStats(): Promise<AgentStats> {
   return res.json();
 }
 
+export interface OfficialExamTrackerItem {
+  family: string;
+  title: string;
+  organization: string;
+  official_url: string;
+  backup_url?: string;
+  status_label: "OPEN" | "OPENING_SOON" | "UPCOMING" | "CLOSED" | "NOT_RELEASED";
+  registration_start?: string | null;
+  application_deadline?: string | null;
+  exam_date?: string | null;
+  stipend_or_ctc?: string | null;
+  notes?: string | null;
+}
+
+export async function fetchOfficialExamTracker(): Promise<OfficialExamTrackerItem[]> {
+  const res = await apiFetch(`/exams/tracker`);
+  if (!res.ok) throw new Error("Failed to load official exam tracker");
+  const data = await res.json();
+  return data.exams || [];
+}
+
 export async function fetchAgentHistory(): Promise<{ conversation?: { id?: string }; messages: AgentMessage[] }> {
   const res = await apiFetch(`/agent/history`);
   if (!res.ok) throw new Error("Failed to load agent history");
