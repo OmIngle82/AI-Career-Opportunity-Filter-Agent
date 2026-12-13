@@ -13,7 +13,14 @@ from supabase import create_client
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-from services import extract_and_evaluate_opportunities, is_fuzzy_duplicate, is_expired_deadline, matches_muted_keywords, normalize_canonical_url
+from services import (
+    extract_and_evaluate_opportunities,
+    is_fuzzy_duplicate,
+    is_expired_deadline,
+    matches_muted_keywords,
+    normalize_canonical_url,
+    sanitize_and_validate_apply_url,
+)
 from notifier import notify_new_opportunity_sync
 from link_resolver import resolve_opportunity_url
 
@@ -129,6 +136,56 @@ def get_db():
     supabase_key = os.environ.get("SUPABASE_KEY")
     return create_client(supabase_url, supabase_key)
 
+_SKIP_ENRICH_HOSTS = (
+    "t.me", "telegram.me", "instagram.com", "bit.ly", "tinyurl.com", "rebrand.ly",
+    "linkedin.com", "youtube.com", "youtu.be", "whatsapp.com", "chat.whatsapp.com",
+    "offcampusjobs4u.com", "jobsinternshipswale.com", "internfreak.co", "freshersvoice.com",
+)
+
+
+def enrich_telegram_text_from_links(message_text: str, link_dict: dict, max_excerpt_chars: int = 2200) -> str:
+    """
+    Lightweight destination-page enrichment for sparse Telegram bulletins (httpx 5s timeout,
+    no Playwright, skips social/shortener/aggregator hosts) so Gemini/Groq captures real
+    deadlines, batch eligibility, location, and stipend/CTC.
+    """
+    import httpx
+    candidates = []
+    if isinstance(link_dict, dict):
+        candidates.extend(str(v) for v in link_dict.values() if v)
+    for m in re.findall(r"https?://[^\s<>\"']+", message_text or ""):
+        candidates.append(m)
+
+    target_url = None
+    for raw in candidates:
+        clean = sanitize_and_validate_apply_url(raw)
+        if not clean:
+            continue
+        low = clean.lower()
+        if any(h in low for h in _SKIP_ENRICH_HOSTS):
+            continue
+        target_url = clean
+        break
+
+    if not target_url:
+        return message_text
+
+    try:
+        with httpx.Client(timeout=5.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
+            resp = client.get(target_url)
+            if resp.status_code != 200 or not resp.text:
+                return message_text
+            raw_html = resp.text[:40000]
+            stripped = re.sub(r"(?is)<(script|style|noscript).*?>.*?</\1>", " ", raw_html)
+            stripped = re.sub(r"(?s)<[^>]+>", " ", stripped)
+            stripped = re.sub(r"\s+", " ", stripped).strip()
+            if len(stripped) < 100:
+                return message_text
+            return f"{message_text}\n\n[Destination Page Excerpt ({target_url})]:\n{stripped[:max_excerpt_chars]}"
+    except Exception:
+        return message_text
+
+
 def process_telegram_message(message_text, link_dict, source_name, source_identifier):
     # Pre-LLM Heuristic: filter non-career messages, promo/course spam, and cross-channel duplicate forwards
     if not is_career_relevant(message_text):
@@ -153,6 +210,9 @@ def process_telegram_message(message_text, link_dict, source_name, source_identi
     user_ids = list(set([s['user_id'] for s in res_sources.data]))
     print(f"Found {len(user_ids)} users tracking {source_identifier}.")
     
+    # Enrich sparse Telegram text from the destination job page (once per message, 5s timeout)
+    enriched_text = enrich_telegram_text_from_links(message_text, link_dict)
+
     for user_id in user_ids:
         print(f"\n--- Evaluating Telegram message for user: {user_id} ---")
         profile_res = db.table('user_profiles').select('*').eq('user_id', user_id).execute()
@@ -165,14 +225,14 @@ def process_telegram_message(message_text, link_dict, source_name, source_identi
         profile = profile_res.data[0]
         schedule = schedule_res.data
 
-        muted_kw = matches_muted_keywords(profile, message_text, source_name)
+        muted_kw = matches_muted_keywords(profile, enriched_text, source_name)
         if muted_kw:
             print(f"[Muted] Skipped due to user dealbreaker keyword: '{muted_kw}' (user={user_id})")
             continue
         
         try:
             evaluated_jobs = extract_and_evaluate_opportunities(
-                raw_text=message_text,
+                raw_text=enriched_text,
                 link_dict=json.dumps(link_dict),
                 profile=profile,
                 schedule=schedule,
@@ -185,7 +245,11 @@ def process_telegram_message(message_text, link_dict, source_name, source_identi
                 is_official = bool(eval_job.is_official_source)
                 if eval_job.apply_url:
                     resolved_url, detected_official = resolve_opportunity_url(eval_job.apply_url)
-                    eval_job.apply_url = normalize_canonical_url(resolved_url)
+                    sanitized = sanitize_and_validate_apply_url(resolved_url, category=eval_job.category)
+                    if not sanitized:
+                        print(f"[URL Guard] Dropped invalid/blocked apply_url from Telegram: {eval_job.apply_url!r}")
+                        continue
+                    eval_job.apply_url = sanitized
                     is_official = is_official or detected_official
 
                 if eval_job.tags is None:
