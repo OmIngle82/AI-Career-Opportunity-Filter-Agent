@@ -12,7 +12,13 @@ from dotenv import load_dotenv
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from services import extract_and_evaluate_opportunities, is_fuzzy_duplicate, is_expired_deadline
+from services import (
+    extract_and_evaluate_opportunities,
+    is_fuzzy_duplicate,
+    is_expired_deadline,
+    sanitize_and_validate_apply_url,
+    canonical_exam_family,
+)
 from notifier import async_notify_new_opportunity
 from link_resolver import resolve_opportunity_url
 
@@ -243,11 +249,18 @@ async def run_exam_radar():
 
         for label, hit_title, url, snippet in discovered_pages:
             try:
-                page_text, link_dict = await asyncio.to_thread(_fetch_page_lightweight, url)
+                safe_source_url = sanitize_and_validate_apply_url(url, category="Exam")
+                if not safe_source_url:
+                    print(f"[Exam Radar] Skipping non-official or invalid URL: {url}")
+                    continue
+                if "2024" in hit_title or "2023" in hit_title:
+                    continue
+
+                page_text, link_dict = await asyncio.to_thread(_fetch_page_lightweight, safe_source_url)
                 raw_text = f"Official Exam Notice ({label}): {hit_title}\nSnippet: {snippet}\n\n{page_text}"
                 if len(raw_text.strip()) < 60:
                     continue
-                link_dict[hit_title[:60]] = url
+                link_dict[hit_title[:60]] = safe_source_url
 
                 evaluated = await asyncio.to_thread(
                     extract_and_evaluate_opportunities,
@@ -255,18 +268,42 @@ async def run_exam_radar():
                     json.dumps(link_dict),
                     profile,
                     schedule,
-                    url,
+                    safe_source_url,
                     f"Exam Radar: {label}"
                 )
+
+                # Pre-load user's existing Exam families for strict canonical dedup
+                existing_exams = (
+                    db.table('opportunities')
+                    .select('title')
+                    .eq('user_id', user_id)
+                    .eq('category', 'Exam')
+                    .execute()
+                ).data or []
+                existing_families = {
+                    fam for row in existing_exams
+                    if (fam := canonical_exam_family(row.get('title') or ''))
+                }
 
                 for eval_job in evaluated:
                     if is_expired_deadline(eval_job.application_deadline):
                         continue
-                    raw_apply = eval_job.apply_url or url
+                    if "2024" in (eval_job.title or "") or "2023" in (eval_job.title or ""):
+                        continue
+                    raw_apply = eval_job.apply_url or safe_source_url
                     resolved_apply, is_official = await asyncio.to_thread(resolve_opportunity_url, raw_apply)
+                    clean_apply = sanitize_and_validate_apply_url(resolved_apply, category="Exam")
+                    if not clean_apply:
+                        continue
+                    resolved_apply = clean_apply
 
+                    fam = canonical_exam_family(eval_job.title or "")
+                    if fam and fam in existing_families:
+                        continue
                     if is_fuzzy_duplicate(db, user_id, eval_job.title, eval_job.company, resolved_apply):
                         continue
+                    if fam:
+                        existing_families.add(fam)
 
                     tags = list(eval_job.tags or [])
                     if "Official Exam Radar" not in tags:

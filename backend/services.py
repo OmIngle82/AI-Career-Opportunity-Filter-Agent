@@ -225,6 +225,94 @@ def normalize_company_title(text: str) -> str:
 
 _TRACKING_PARAM_EXACT = {"ref", "fbclid", "gclid", "source", "trk", "gh_src", "lever-source"}
 
+_BLOCKED_APPLY_DOMAINS = {
+    "chatgpt.com",
+    "chat.openai.com",
+    "mail.google.com",
+    "en.wikipedia.org",
+    "wikipedia.org",
+    "instagram.com",
+    "www.instagram.com",
+    "barc.com",
+    "www.barc.com",
+    "mybarc.ucsb.edu",
+    "udemy.com",
+    "www.udemy.com",
+    "youtube.com",
+    "www.youtube.com",
+}
+
+_OFFICIAL_EXAM_HOST_SUFFIXES = (
+    ".gov.in",
+    ".nic.in",
+    ".ac.in",
+    "tcs.com",
+    "tcsion.com",
+    "iitm.ac.in",
+)
+
+
+def sanitize_and_validate_apply_url(url: Optional[str], category: Optional[str] = None) -> Optional[str]:
+    """
+    Repairs common truncated URL prefixes (ttps://, tps://, ps://) and rejects
+    garbage strings, non-http schemes, and hallucinated/non-job domains.
+    For Exam category, enforces Indian official domain allowlist & rejects jp-ja.
+    """
+    raw = (url or "").strip().strip(".,;\"'")
+    if not raw or " " in raw or "\n" in raw or "\r" in raw:
+        return None
+
+    low = raw.lower()
+    # Auto-repair truncated scheme prefixes caused by regex slicing in Telegram posts
+    if low.startswith("ttps://"):
+        raw = "h" + raw
+    elif low.startswith("tps://"):
+        raw = "ht" + raw
+    elif low.startswith("ps://"):
+        raw = "htt" + raw
+    elif low.startswith("s://"):
+        raw = "http" + raw
+    elif low.startswith(("bit.ly/", "tinyurl.com/", "rebrand.ly/", "internshala.com/", "devpost.com/")):
+        raw = "https://" + raw
+    elif low.startswith("."):
+        return None
+
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc or "." not in parsed.netloc:
+        return None
+
+    host = parsed.netloc.lower()
+    if host in _BLOCKED_APPLY_DOMAINS or any(host.endswith("." + d) for d in _BLOCKED_APPLY_DOMAINS):
+        return None
+
+    if (category or "").strip().lower() == "exam":
+        path_low = parsed.path.lower()
+        if "/jp-ja" in path_low or host == "ucsb.edu" or host.endswith(".ucsb.edu"):
+            return None
+        if not any(host == suf or host.endswith(suf) for suf in _OFFICIAL_EXAM_HOST_SUFFIXES):
+            return None
+
+    return normalize_canonical_url(raw)
+
+
+_EXAM_FAMILIES = (
+    ("drdo rac/ceptam", ("drdo", "rac", "ceptam")),
+    ("isro icrb", ("isro", "icrb")),
+    ("barc oces", ("barc", "oces")),
+    ("tcs nqt/codevita", ("tcs nqt", "codevita", "nqt")),
+    ("gate", ("gate 2026", "gate 2027", "gate exam")),
+    ("nielit", ("nielit",)),
+)
+
+
+def canonical_exam_family(title: str) -> Optional[str]:
+    """Maps duplicate exam notifications to a single canonical exam family key."""
+    low = (title or "").lower()
+    for family, keywords in _EXAM_FAMILIES:
+        if any(k in low for k in keywords):
+            return family
+    return None
+
 
 def normalize_canonical_url(url: Optional[str]) -> str:
     """Lowercases scheme/host, strips tracking query params and trailing slashes."""

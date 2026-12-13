@@ -93,6 +93,33 @@ function toLocalDatetimeValue(isoString?: string | null): string {
   }
 }
 
+function getSafeApplyInfo(rawUrl?: string | null): { href: string | null; host: string | null } {
+  if (!rawUrl) return { href: null, host: null };
+  let url = rawUrl.trim();
+  if (!url || /\s/.test(url)) return { href: null, host: null };
+  const low = url.toLowerCase();
+  if (low.startsWith("ttps://")) url = "h" + url;
+  else if (low.startsWith("tps://")) url = "ht" + url;
+  else if (low.startsWith("ps://")) url = "htt" + url;
+  else if (low.startsWith("s://")) url = "http" + url;
+  else if (low.startsWith(".")) return { href: null, host: null };
+  else if (!low.startsWith("http://") && !low.startsWith("https://")) {
+    if (/^[a-z0-9-]+\.[a-z]{2,}\//i.test(url)) url = "https://" + url;
+    else return { href: null, host: null };
+  }
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^www\./i, "");
+    const blocked = ["chatgpt.com", "mail.google.com", "en.wikipedia.org", "wikipedia.org", "udemy.com", "mybarc.ucsb.edu", "barc.com"];
+    if (blocked.some((b) => host === b || host.endsWith("." + b))) {
+      return { href: null, host };
+    }
+    return { href: parsed.toString(), host };
+  } catch {
+    return { href: null, host: null };
+  }
+}
+
 export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpdate, isHighlighted }: Props) {
   const [currentStatus, setCurrentStatus] = useState<'INBOX' | 'SAVED' | 'APPLIED' | 'DISMISSED'>(
     opportunity.status || 'INBOX'
@@ -265,11 +292,12 @@ export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpda
   const shortDate = opportunity.created_at ? formatDate(opportunity.created_at) : "";
   const deadlineInfo = getDeadlineInfo(opportunity.application_deadline);
   const examDateFormatted = opportunity.exam_date ? formatDate(opportunity.exam_date) : "";
+  const safeApply = getSafeApplyInfo(opportunity.apply_url || opportunity.source_url);
 
   return (
     <div
       id={`opp-card-${opportunity.id}`}
-      className={`flex flex-col bg-white dark:bg-slate-900 rounded-2xl shadow-sm hover:shadow-md transition-[box-shadow,border-color] duration-200 border p-4 sm:p-5 relative overflow-hidden ${
+      className={`flex flex-col bg-white dark:bg-slate-900 rounded-2xl shadow-sm hover:shadow-md transition-all duration-300 border p-4 sm:p-5 relative overflow-hidden ${
         isHighlighted
           ? "border-indigo-500 ring-2 ring-indigo-500/70 shadow-lg shadow-indigo-500/20"
           : "border-slate-200/80 dark:border-slate-800"
@@ -291,7 +319,7 @@ export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpda
                 title={`Discovered on ${fullDateStr}`}
               >
                 <Clock className="w-3 h-3 text-slate-400 dark:text-slate-500" />
-                {relativeTime}
+                Found {relativeTime}
               </span>
             )}
             {deadlineInfo && (
@@ -352,7 +380,7 @@ export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpda
               <p className="leading-snug">{pro}</p>
             </div>
           ))}
-          {opportunity.cons && opportunity.cons.slice(0, 1).map((con, i) => (
+          {opportunity.cons && opportunity.cons.slice(0, 2).map((con, i) => (
             <div key={i} className="flex items-start gap-2 text-xs text-rose-700 dark:text-rose-400">
               <XCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <p className="leading-snug">{con}</p>
@@ -726,6 +754,18 @@ export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpda
                 Aggregator
               </span>
             )}
+            {safeApply.host && (
+              <span
+                className={`px-2 py-0.5 rounded-md border truncate max-w-[160px] ${
+                  safeApply.href
+                    ? "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400"
+                    : "bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-medium"
+                }`}
+                title={safeApply.href ? `Links to ${safeApply.host}` : `Invalid or blocked domain: ${safeApply.host}`}
+              >
+                {safeApply.host}
+              </span>
+            )}
             {shortDate && (
               <span
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400"
@@ -755,14 +795,20 @@ export default function OpportunityCard({ opportunity, onStatusChange, onCrmUpda
                 <span>Add to Calendar</span>
               </button>
             )}
-            <a
-              href={opportunity.apply_url || opportunity.source_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 rounded-xl transition-all shadow-sm active:scale-98 w-full sm:w-auto"
-            >
-              {opportunity.apply_url ? "Apply Now" : "View Source"} <ExternalLink className="w-3.5 h-3.5" />
-            </a>
+            {safeApply.href ? (
+              <a
+                href={safeApply.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 dark:bg-indigo-500 dark:hover:bg-indigo-400 rounded-xl transition-all shadow-sm active:scale-98 w-full sm:w-auto"
+              >
+                {opportunity.apply_url ? "Apply Now" : "View Source"} <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            ) : (
+              <span className="flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl w-full sm:w-auto cursor-not-allowed">
+                Invalid Link
+              </span>
+            )}
           </div>
         </div>
 
